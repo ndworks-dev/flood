@@ -1,0 +1,1129 @@
+// The Flood window: a sidebar with filters and settings, the torrent list
+// with a details panel, and dialogs for adding and removing torrents. All
+// data comes from the Rust side.
+
+import { ListView, ScrollView, TextEdit } from "std-widgets.slint";
+import { Theme, L, Icon, Card, Label, Heading, Button, IconButton, LinkButton, Switch, SwitchRow, Checkbox, TextField, Bar, PathWell, Dialog, Segmented, TipButton } from "widgets.slint";
+
+// Rust sets the language here.
+export { L }
+
+// What a torrent is doing; picks the bar color and the play/pause icon.
+export enum TorrentState { downloading, seeding, paused, checking, error, metadata }
+
+export struct TorrentRow {
+    id: int,
+    name: string,
+    size: string,
+    progress: float,
+    percent: string,
+    status: string,
+    state: TorrentState,
+    down: string,
+    up: string,
+    eta: string,
+    peers: string,
+}
+
+export struct FileRow {
+    index: int,
+    name: string,
+    size: string,
+    progress: float,
+    percent: string,
+    checked: bool,
+}
+
+export struct TorrentDetail {
+    id: int,
+    name: string,
+    folder: string,
+    hash: string,
+    size: string,
+    downloaded: string,
+    uploaded: string,
+    ratio: string,
+    peers: string,
+    error: string,
+}
+
+component NavItem inherits Rectangle {
+    in property <string> label;
+    in property <string> icon;
+    in property <int> count: -1;
+    in property <bool> active;
+    // A dot that asks for attention, e.g. an update is available.
+    in property <bool> badge;
+    callback clicked;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { clicked(); }
+    min-height: 42px;
+    border-radius: 10px;
+    background: active ? Theme.accent-bg : touch.has-hover ? #181B20 : transparent;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Icon { name: root.icon; tint: root.active ? Theme.accent : Theme.text2; }
+        }
+        Text {
+            text: root.label;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            color: root.active ? Theme.text : Theme.text2;
+            font-weight: root.active ? 500 : 400;
+        }
+        if root.badge: VerticalLayout {
+            alignment: center;
+            Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Theme.accent; }
+        }
+        if root.count >= 0: Text {
+            text: root.count;
+            vertical-alignment: center;
+            color: root.active ? Theme.accent : Theme.muted;
+            font-family: Theme.mono;
+            font-size: 12px;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component PageHeader inherits VerticalLayout {
+    in property <string> eyebrow;
+    in property <string> title;
+    spacing: 4px;
+    Text {
+        text: root.eyebrow;
+        color: Theme.muted;
+        font-size: 12px;
+        letter-spacing: 1px;
+    }
+    Text {
+        text: root.title;
+        color: Theme.text;
+        font-size: 28px;
+        font-weight: 600;
+    }
+}
+
+component Stat inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <bool> mono;
+    spacing: 2px;
+    Label { text: root.label; }
+    Text {
+        text: root.value;
+        color: Theme.text;
+        font-family: root.mono ? Theme.mono : "";
+        font-size: root.mono ? 12px : 13px;
+        overflow: elide;
+    }
+}
+
+global Colors {
+    public pure function state(s: TorrentState) -> color {
+        return s == TorrentState.seeding ? Theme.accent
+            : s == TorrentState.downloading ? Theme.info
+            : s == TorrentState.error ? Theme.danger
+            : s == TorrentState.checking || s == TorrentState.metadata ? Theme.warn
+            : Theme.muted;
+    }
+}
+
+component TorrentItem inherits Rectangle {
+    in property <TorrentRow> data;
+    in property <bool> selected;
+    callback select();
+    callback toggle-pause();
+    callback open-folder();
+    callback remove();
+
+    property <bool> stopped: data.state == TorrentState.paused || data.state == TorrentState.error;
+
+    height: 76px;
+    border-radius: 10px;
+    background: selected ? Theme.accent-bg : touch.has-hover ? Theme.panel-hover : transparent;
+    border-width: selected ? 1px : 0;
+    border-color: Theme.accent-border;
+
+    touch := TouchArea {
+        clicked => { root.select(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 10px;
+        spacing: 12px;
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 7px;
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                spacing: 10px;
+                Text {
+                    text: root.data.name;
+                    color: Theme.text;
+                    font-weight: 500;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                Text {
+                    text: root.data.percent;
+                    color: Theme.text2;
+                    font-family: Theme.mono;
+                    font-size: 12px;
+                    horizontal-stretch: 0;
+                }
+            }
+            Bar {
+                progress: root.data.progress;
+                fill: Colors.state(root.data.state);
+            }
+            HorizontalLayout {
+                spacing: 16px;
+                Text {
+                    text: root.data.status;
+                    color: Colors.state(root.data.state);
+                    font-size: 12px;
+                    overflow: elide;
+                    max-width: 260px;
+                }
+                Label { text: root.data.size; font-family: Theme.mono; }
+                if !root.stopped: Label { text: "↓ " + root.data.down; font-family: Theme.mono; }
+                if !root.stopped: Label { text: "↑ " + root.data.up; font-family: Theme.mono; }
+                if root.data.peers != "": Label { text: root.data.peers; }
+                if root.data.eta != "": Label { text: root.data.eta; font-family: Theme.mono; }
+                Rectangle { }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: 2px;
+                IconButton {
+                    icon: root.stopped ? "play" : "pause";
+                    tooltip: root.stopped ? L.t("Retomar", "Resume") : L.t("Pausar", "Pause");
+                    clicked => { root.toggle-pause(); }
+                }
+                IconButton {
+                    icon: "folder";
+                    tooltip: L.t("Abrir pasta", "Open folder");
+                    clicked => { root.open-folder(); }
+                }
+                IconButton {
+                    icon: "trash";
+                    tooltip: L.t("Remover", "Remove");
+                    danger: true;
+                    clicked => { root.remove(); }
+                }
+            }
+        }
+    }
+}
+
+component FileItem inherits Rectangle {
+    in property <FileRow> data;
+    callback toggled(bool);
+    height: 40px;
+    border-radius: 8px;
+    background: touch.has-hover ? Theme.panel-hover : transparent;
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(!root.data.checked); }
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 12px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Checkbox { checked: root.data.checked; toggled(v) => { root.toggled(v); } }
+        }
+        Text {
+            text: root.data.name;
+            vertical-alignment: center;
+            color: root.data.checked ? Theme.text : Theme.muted;
+            overflow: elide;
+            horizontal-stretch: 1;
+            font-size: 13px;
+        }
+        if root.data.percent != "": VerticalLayout {
+            alignment: center;
+            width: 80px;
+            Bar { progress: root.data.progress; }
+        }
+        if root.data.percent != "": Text {
+            text: root.data.percent;
+            vertical-alignment: center;
+            horizontal-alignment: right;
+            width: 52px;
+            color: Theme.text2;
+            font-family: Theme.mono;
+            font-size: 12px;
+        }
+        Text {
+            text: root.data.size;
+            vertical-alignment: center;
+            horizontal-alignment: right;
+            width: 84px;
+            color: Theme.muted;
+            font-family: Theme.mono;
+            font-size: 12px;
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "Flood";
+    icon: @image-url("icon.png");
+    preferred-width: 1180px;
+    preferred-height: 760px;
+    min-width: 920px;
+    min-height: 560px;
+    background: Theme.bg;
+    default-font-family: "IBM Plex Sans";
+    default-font-size: 14px;
+
+    // 0 torrents, 1 settings.
+    in-out property <int> page: 0;
+    // 0 all, 1 downloading, 2 completed, 3 paused.
+    in-out property <int> filter: 0;
+    in property <[int]> counts: [0, 0, 0, 0];
+
+    in property <[TorrentRow]> torrents;
+    in property <int> selected-id: -1;
+    in property <bool> has-detail;
+    in property <TorrentDetail> detail;
+    in property <[FileRow]> detail-files;
+
+    in property <string> total-down;
+    in property <string> total-up;
+    // The limits as hover tips, and whether each is set.
+    in property <string> down-limit-tip;
+    in property <string> up-limit-tip;
+    in property <bool> down-limited;
+    in property <bool> up-limited;
+    in property <string> network;
+    // Magnets still waiting for their metadata.
+    in property <int> resolving;
+    in property <string> toast;
+    // A file is being dragged over the window.
+    in property <bool> dragging;
+    // Flipped by the app when the window is restored from minimized; see the
+    // overlay at the end of this component.
+    in property <bool> repaint;
+
+    // Add dialog, one torrent at a time.
+    in property <bool> add-open;
+    in property <string> add-step;
+    in property <string> add-name;
+    in property <string> add-summary;
+    in property <string> add-folder;
+    in property <[FileRow]> add-files;
+    in property <bool> add-can-confirm;
+    in-out property <bool> add-paused;
+
+    in-out property <bool> magnet-open;
+    in-out property <bool> remove-open;
+    in-out property <bool> remove-files;
+    in property <int> remove-id: -1;
+    in property <string> remove-name;
+
+    // Speed limit dialog, opened from the sidebar.
+    in-out property <bool> limit-open;
+    in-out property <bool> limit-upload;
+    in-out property <string> limit-text;
+
+    // Settings
+    in property <string> set-folder;
+    in property <bool> set-ask;
+    in-out property <string> set-down-limit;
+    in-out property <string> set-up-limit;
+    // What the limit fields held when last applied; the Apply button lights
+    // up while they differ.
+    in property <string> applied-down-limit;
+    in property <string> applied-up-limit;
+    in-out property <string> set-peer-limit;
+    in property <string> peer-limit-note;
+    in property <string> assoc-status;
+    in property <bool> assoc-ok;
+    in property <bool> assoc-registered;
+    // 0 system, 1 Portuguese, 2 English.
+    in property <int> language;
+
+    // Updates
+    in property <string> version;
+    in property <string> update-status;
+    in property <bool> update-available;
+    // Checking, downloading or installing.
+    in property <bool> update-busy;
+    in property <bool> update-has-notes;
+
+    callback set-filter(int);
+    callback pick-torrents();
+    callback add-magnets(string);
+    callback select(int);
+    callback toggle-pause(int);
+    callback open-folder(int);
+    callback ask-remove(int);
+    callback confirm-remove(int, bool);
+    callback set-file-wanted(int, bool);
+    callback set-all-wanted(bool);
+
+    callback add-toggle-file(int, bool);
+    callback add-all(bool);
+    callback add-change-folder();
+    callback add-confirm();
+    callback add-skip();
+
+    callback set-limit(bool, string);
+    callback change-default-folder();
+    callback set-ask-on-add(bool);
+    callback apply-limits();
+    callback set-peer-limit-text(string);
+    callback associate();
+    callback unassociate();
+    callback open-default-apps();
+    callback change-language(int);
+    callback check-update();
+    callback install-update();
+    callback open-release-notes();
+
+    function open-limit(upload: bool) {
+        root.limit-upload = upload;
+        root.limit-text = upload ? root.applied-up-limit : root.applied-down-limit;
+        if (root.limit-text == "0") {
+            root.limit-text = "";
+        }
+        root.limit-open = true;
+    }
+
+    HorizontalLayout {
+        // ---------------------------------------------------------------- sidebar
+        Rectangle {
+            width: 248px;
+            background: Theme.sidebar;
+            border-width: 0;
+            Rectangle {
+                x: parent.width - 1px;
+                width: 1px;
+                background: Theme.line;
+            }
+            VerticalLayout {
+                padding: 16px;
+                padding-top: 22px;
+                spacing: 22px;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    spacing: 10px;
+                    alignment: start;
+                    Image {
+                        source: @image-url("icon.png");
+                        width: 28px;
+                        height: 28px;
+                    }
+                    Text { text: "Flood"; vertical-alignment: center; color: Theme.text; font-size: 16px; font-weight: 600; }
+                }
+                VerticalLayout {
+                    spacing: 4px;
+                    NavItem {
+                        label: L.t("Todos", "All"); icon: "all"; count: root.counts[0];
+                        active: root.page == 0 && root.filter == 0;
+                        clicked => { root.page = 0; root.set-filter(0); }
+                    }
+                    NavItem {
+                        label: L.t("Baixando", "Downloading"); icon: "down"; count: root.counts[1];
+                        active: root.page == 0 && root.filter == 1;
+                        clicked => { root.page = 0; root.set-filter(1); }
+                    }
+                    NavItem {
+                        label: L.t("Concluídos", "Completed"); icon: "done"; count: root.counts[2];
+                        active: root.page == 0 && root.filter == 2;
+                        clicked => { root.page = 0; root.set-filter(2); }
+                    }
+                    NavItem {
+                        label: L.t("Pausados", "Paused"); icon: "pause"; count: root.counts[3];
+                        active: root.page == 0 && root.filter == 3;
+                        clicked => { root.page = 0; root.set-filter(3); }
+                    }
+                }
+                Rectangle { vertical-stretch: 1; }
+                NavItem {
+                    label: L.t("Configurações", "Settings"); icon: "settings";
+                    badge: root.update-available;
+                    active: root.page == 1;
+                    clicked => { root.page = 1; }
+                }
+                Rectangle {
+                    border-radius: 12px;
+                    background: Theme.panel;
+                    border-width: 1px;
+                    border-color: Theme.line;
+                    VerticalLayout {
+                        padding: 14px;
+                        padding-right: 8px;
+                        spacing: 6px;
+                        HorizontalLayout {
+                            spacing: 10px;
+                            VerticalLayout { alignment: center; Icon { name: "down"; size: 16px; tint: Theme.info; } }
+                            Text { text: root.total-down; color: Theme.text; font-family: Theme.mono; font-size: 13px; horizontal-stretch: 1; vertical-alignment: center; }
+                            TipButton {
+                                icon: "gauge";
+                                tip: root.down-limit-tip;
+                                tint: root.down-limited ? Theme.warn : Theme.line3;
+                                clicked => { root.open-limit(false); }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            VerticalLayout { alignment: center; Icon { name: "up"; size: 16px; tint: Theme.accent; } }
+                            Text { text: root.total-up; color: Theme.text; font-family: Theme.mono; font-size: 13px; horizontal-stretch: 1; vertical-alignment: center; }
+                            TipButton {
+                                icon: "gauge";
+                                tip: root.up-limit-tip;
+                                tint: root.up-limited ? Theme.warn : Theme.line3;
+                                clicked => { root.open-limit(true); }
+                            }
+                        }
+                        Label { text: root.network; wrap: word-wrap; }
+                    }
+                }
+            }
+        }
+
+        // ---------------------------------------------------------------- content
+        Rectangle {
+            horizontal-stretch: 1;
+
+            // ===================================================== Torrents
+            if root.page == 0: VerticalLayout {
+                padding: 28px;
+                padding-left: 32px;
+                padding-right: 32px;
+                spacing: 20px;
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    PageHeader {
+                        eyebrow: "TORRENTS";
+                        title: root.filter == 1 ? L.t("Baixando", "Downloading")
+                            : root.filter == 2 ? L.t("Concluídos", "Completed")
+                            : root.filter == 3 ? L.t("Pausados", "Paused")
+                            : L.t("Todos", "All");
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    VerticalLayout {
+                        alignment: end;
+                        horizontal-stretch: 0;
+                        HorizontalLayout {
+                            spacing: 10px;
+                            if root.resolving > 0: Label {
+                                text: root.resolving == 1
+                                    ? L.t("Obtendo metadados de 1 magnet…", "Fetching metadata for 1 magnet…")
+                                    : L.t("Obtendo metadados de " + root.resolving + " magnets…", "Fetching metadata for " + root.resolving + " magnets…");
+                                color: Theme.warn;
+                                vertical-alignment: center;
+                            }
+                            Button {
+                                text: "Magnet";
+                                icon: "magnet";
+                                clicked => { root.magnet-open = true; }
+                            }
+                            Button {
+                                text: L.t("Adicionar .torrent", "Add .torrent");
+                                icon: "plus";
+                                primary: true;
+                                clicked => { root.pick-torrents(); }
+                            }
+                        }
+                    }
+                }
+
+                Card {
+                    vertical-stretch: 1;
+                    if root.torrents.length == 0: VerticalLayout {
+                        alignment: center;
+                        spacing: 8px;
+                        HorizontalLayout {
+                            alignment: center;
+                            Icon { name: "down"; size: 36px; tint: Theme.line3; }
+                        }
+                        Text {
+                            text: root.counts[0] == 0 ? L.t("Nenhum torrent ainda", "No torrents yet") : L.t("Nada por aqui", "Nothing here");
+                            horizontal-alignment: center;
+                            color: Theme.text;
+                            font-size: 16px;
+                            font-weight: 500;
+                        }
+                        Label {
+                            text: root.counts[0] == 0
+                                ? L.t("Adicione um arquivo .torrent ou um magnet link, ou arraste arquivos .torrent para a janela.",
+                                    "Add a .torrent file or a magnet link, or drag .torrent files onto the window.")
+                                : L.t("Nenhum torrent neste filtro.", "No torrents in this filter.");
+                            horizontal-alignment: center;
+                            font-size: 13px;
+                        }
+                    }
+                    if root.torrents.length > 0: ListView {
+                        // Inset so the rounded card corners stay visible.
+                        x: 6px;
+                        y: 6px;
+                        width: parent.width - 12px;
+                        height: parent.height - 12px;
+                        for t in root.torrents: TorrentItem {
+                            data: t;
+                            selected: t.id == root.selected-id;
+                            select => { root.select(t.id); }
+                            toggle-pause => { root.toggle-pause(t.id); }
+                            open-folder => { root.open-folder(t.id); }
+                            remove => { root.ask-remove(t.id); }
+                        }
+                    }
+                }
+
+                if root.has-detail: Card {
+                    height: 300px;
+                    HorizontalLayout {
+                        padding: 18px;
+                        spacing: 22px;
+                        VerticalLayout {
+                            width: 280px;
+                            spacing: 12px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Heading { text: root.detail.name; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                                IconButton {
+                                    icon: "close";
+                                    tooltip: L.t("Fechar detalhes", "Close details");
+                                    clicked => { root.select(-1); }
+                                }
+                            }
+                            if root.detail.error != "": Text {
+                                text: root.detail.error;
+                                color: Theme.danger;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                spacing: 16px;
+                                Stat { label: L.t("Tamanho", "Size"); value: root.detail.size; horizontal-stretch: 1; }
+                                Stat { label: "Peers"; value: root.detail.peers; horizontal-stretch: 1; }
+                            }
+                            HorizontalLayout {
+                                spacing: 16px;
+                                Stat { label: L.t("Baixado", "Downloaded"); value: root.detail.downloaded; horizontal-stretch: 1; }
+                                Stat { label: L.t("Enviado", "Uploaded"); value: root.detail.uploaded; horizontal-stretch: 1; }
+                            }
+                            Stat { label: L.t("Razão de compartilhamento", "Share ratio"); value: root.detail.ratio; }
+                            Stat { label: L.t("Pasta", "Folder"); value: root.detail.folder; mono: true; }
+                            Stat { label: "Info hash"; value: root.detail.hash; mono: true; }
+                            Rectangle { vertical-stretch: 1; }
+                        }
+                        Rectangle { width: 1px; background: Theme.line; }
+                        VerticalLayout {
+                            spacing: 8px;
+                            horizontal-stretch: 1;
+                            HorizontalLayout {
+                                spacing: 14px;
+                                Heading { text: L.t("Arquivos", "Files"); vertical-alignment: center; }
+                                Label { text: root.detail-files.length; vertical-alignment: center; horizontal-stretch: 1; }
+                                if root.detail-files.length > 1: LinkButton { text: L.t("Todos", "All"); clicked => { root.set-all-wanted(true); } }
+                            }
+                            if root.detail-files.length == 0: Label {
+                                text: L.t("A lista de arquivos aparece quando os metadados chegarem.", "The file list shows up once the metadata arrives.");
+                            }
+                            ListView {
+                                vertical-stretch: 1;
+                                for f in root.detail-files: FileItem {
+                                    data: f;
+                                    toggled(v) => { root.set-file-wanted(f.index, v); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ===================================================== Settings
+            if root.page == 1: ScrollView {
+                VerticalLayout {
+                    padding: 28px;
+                    padding-left: 32px;
+                    padding-right: 32px;
+                    padding-bottom: 40px;
+                    spacing: 20px;
+                    alignment: start;
+
+                    PageHeader { eyebrow: L.t("CONFIGURAÇÕES", "SETTINGS"); title: L.t("Preferências", "Preferences"); }
+
+                    Card {
+                        VerticalLayout {
+                            padding: 22px;
+                            spacing: 14px;
+                            Heading { text: "Downloads"; }
+                            VerticalLayout {
+                                spacing: 6px;
+                                Label { text: L.t("Pasta padrão", "Default folder"); }
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    PathWell { text: root.set-folder; horizontal-stretch: 1; }
+                                    Button {
+                                        text: L.t("Alterar…", "Change…");
+                                        icon: "folder";
+                                        clicked => { root.change-default-folder(); }
+                                    }
+                                }
+                            }
+                            SwitchRow {
+                                text: L.t("Perguntar ao adicionar", "Ask when adding");
+                                detail: L.t("Escolha a pasta e os arquivos de cada torrent antes de começar. Desligado, o download começa na pasta padrão com todos os arquivos.",
+                                    "Pick the folder and files of each torrent before it starts. When off, downloads start in the default folder with every file.");
+                                checked: root.set-ask;
+                                toggled(v) => { root.set-ask-on-add(v); }
+                            }
+                        }
+                    }
+
+                    Card {
+                        VerticalLayout {
+                            padding: 22px;
+                            spacing: 14px;
+                            Heading { text: L.t("Limites de velocidade", "Speed limits"); }
+                            Label {
+                                text: L.t("Valem para todos os torrents juntos. Use 0 para não limitar; o mínimo é 16 KiB/s.",
+                                    "They apply to all torrents together. Use 0 for no limit; the minimum is 16 KiB/s.");
+                                font-size: 13px;
+                                wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                spacing: 16px;
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    horizontal-stretch: 1;
+                                    Label { text: "Download"; }
+                                    TextField {
+                                        text <=> root.set-down-limit;
+                                        suffix: "KiB/s";
+                                        placeholder: "0";
+                                        accepted => { root.apply-limits(); }
+                                    }
+                                }
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    horizontal-stretch: 1;
+                                    Label { text: "Upload"; }
+                                    TextField {
+                                        text <=> root.set-up-limit;
+                                        suffix: "KiB/s";
+                                        placeholder: "0";
+                                        accepted => { root.apply-limits(); }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: end;
+                                    Button {
+                                        text: L.t("Aplicar", "Apply");
+                                        primary: true;
+                                        enabled: root.set-down-limit != root.applied-down-limit || root.set-up-limit != root.applied-up-limit;
+                                        clicked => { root.apply-limits(); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Card {
+                        VerticalLayout {
+                            padding: 22px;
+                            spacing: 14px;
+                            Heading { text: L.t("Integração com o Windows", "Windows integration"); }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 8px;
+                                        height: 8px;
+                                        border-radius: 4px;
+                                        background: root.assoc-ok ? Theme.accent : Theme.warn;
+                                    }
+                                }
+                                Text { text: root.assoc-status; color: Theme.text; wrap: word-wrap; horizontal-stretch: 1; }
+                            }
+                            Label {
+                                text: L.t("Abre arquivos .torrent e links magnet: no Flood. Se você mover o executável, associe de novo.",
+                                    "Opens .torrent files and magnet: links in Flood. If you move the executable, associate again.");
+                                font-size: 13px;
+                                wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                alignment: start;
+                                Button {
+                                    text: root.assoc-registered ? L.t("Associar de novo", "Associate again") : L.t("Associar ao Flood", "Associate with Flood");
+                                    primary: !root.assoc-ok;
+                                    clicked => { root.associate(); }
+                                }
+                                if root.assoc-registered: Button {
+                                    text: L.t("Remover associação", "Remove association");
+                                    danger: true;
+                                    clicked => { root.unassociate(); }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    LinkButton { text: L.t("Apps padrão do Windows", "Windows default apps"); clicked => { root.open-default-apps(); } }
+                                }
+                            }
+                        }
+                    }
+
+                    Card {
+                        VerticalLayout {
+                            padding: 22px;
+                            spacing: 14px;
+                            Heading { text: L.t("Rede", "Network"); }
+                            Label { text: root.network; font-size: 13px; wrap: word-wrap; }
+                            VerticalLayout {
+                                spacing: 6px;
+                                Label { text: L.t("Peers por torrent", "Peers per torrent"); }
+                                HorizontalLayout {
+                                    alignment: start;
+                                    TextField {
+                                        width: 160px;
+                                        text <=> root.set-peer-limit;
+                                        placeholder: "200";
+                                        edited(t) => { root.set-peer-limit-text(t); }
+                                    }
+                                }
+                                Label {
+                                    text: root.peer-limit-note != "" ? root.peer-limit-note
+                                        : L.t("Máximo de conexões simultâneas em cada torrent, de 1 a 2000.", "Most connections at once for each torrent, from 1 to 2000.");
+                                    color: root.peer-limit-note != "" ? Theme.warn : Theme.muted;
+                                    font-size: 13px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+
+                    Card {
+                        VerticalLayout {
+                            padding: 22px;
+                            spacing: 14px;
+                            Heading { text: L.t("Idioma", "Language"); }
+                            HorizontalLayout {
+                                alignment: start;
+                                Segmented {
+                                    options: [L.t("Sistema", "System"), "Português", "English"];
+                                    selected: root.language;
+                                    changed(i) => { root.change-language(i); }
+                                }
+                            }
+                        }
+                    }
+
+                    Card {
+                        VerticalLayout {
+                            padding: 22px;
+                            spacing: 14px;
+                            HorizontalLayout {
+                                Heading { text: L.t("Atualizações", "Updates"); horizontal-stretch: 1; }
+                                Label { text: L.t("Versão ", "Version ") + root.version; font-family: Theme.mono; vertical-alignment: center; }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 8px;
+                                        height: 8px;
+                                        border-radius: 4px;
+                                        background: root.update-available ? Theme.accent : root.update-busy ? Theme.warn : Theme.line3;
+                                    }
+                                }
+                                Text { text: root.update-status; color: Theme.text; wrap: word-wrap; horizontal-stretch: 1; }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                alignment: start;
+                                if root.update-available: Button {
+                                    text: L.t("Atualizar e reiniciar", "Update and restart");
+                                    icon: "down";
+                                    primary: true;
+                                    enabled: !root.update-busy;
+                                    clicked => { root.install-update(); }
+                                }
+                                if !root.update-available: Button {
+                                    text: L.t("Verificar agora", "Check now");
+                                    icon: "refresh";
+                                    enabled: !root.update-busy;
+                                    clicked => { root.check-update(); }
+                                }
+                                if root.update-has-notes: VerticalLayout {
+                                    alignment: center;
+                                    LinkButton { text: L.t("Notas da versão", "Release notes"); clicked => { root.open-release-notes(); } }
+                                }
+                            }
+                            if root.update-available: Label {
+                                text: L.t("Os torrents param durante a atualização e continuam de onde pararam quando o Flood reabrir.",
+                                    "Torrents stop during the update and pick up where they left off when Flood reopens.");
+                                font-size: 13px;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.toast != "": Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: parent.height - self.height - 20px;
+                width: Math.min(toast-text.preferred-width + 28px, parent.width - 40px);
+                height: 36px;
+                border-radius: 8px;
+                background: Theme.text;
+                toast-text := Text {
+                    text: root.toast;
+                    color: Theme.bg;
+                    overflow: elide;
+                    width: parent.width - 28px;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- dialogs
+    if root.magnet-open: Dialog {
+        card-width: 620px;
+        dismissed => { root.magnet-open = false; }
+        Heading { text: L.t("Adicionar magnet links", "Add magnet links"); font-size: 18px; }
+        Label { text: L.t("Cole um ou mais links, um por linha.", "Paste one or more links, one per line."); font-size: 13px; }
+        magnet-input := TextEdit {
+            height: 140px;
+            font-size: 13px;
+            wrap: char-wrap;
+            init => { self.focus(); }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: end;
+            Button {
+                text: L.t("Cancelar", "Cancel");
+                clicked => { root.magnet-open = false; }
+            }
+            Button {
+                text: L.t("Adicionar", "Add");
+                primary: true;
+                enabled: magnet-input.text != "";
+                clicked => {
+                    root.add-magnets(magnet-input.text);
+                    root.magnet-open = false;
+                }
+            }
+        }
+    }
+
+    if root.add-open: Dialog {
+        card-width: 680px;
+        dismissed => { }
+        HorizontalLayout {
+            Label { text: L.t("ADICIONAR TORRENT", "ADD TORRENT"); letter-spacing: 1px; horizontal-stretch: 1; }
+            Label { text: root.add-step; font-family: Theme.mono; }
+        }
+        VerticalLayout {
+            spacing: 4px;
+            Heading { text: root.add-name; font-size: 18px; wrap: word-wrap; }
+            Label { text: root.add-summary; font-size: 13px; }
+        }
+        VerticalLayout {
+            spacing: 6px;
+            Label { text: L.t("Salvar em", "Save to"); }
+            HorizontalLayout {
+                spacing: 10px;
+                PathWell { text: root.add-folder; horizontal-stretch: 1; }
+                Button {
+                    text: L.t("Alterar…", "Change…");
+                    icon: "folder";
+                    clicked => { root.add-change-folder(); }
+                }
+            }
+        }
+        if root.add-files.length > 1: VerticalLayout {
+            spacing: 6px;
+            HorizontalLayout {
+                spacing: 14px;
+                Label { text: L.t("Arquivos", "Files"); vertical-alignment: center; horizontal-stretch: 1; }
+                LinkButton { text: L.t("Todos", "All"); clicked => { root.add-all(true); } }
+                LinkButton { text: L.t("Nenhum", "None"); clicked => { root.add-all(false); } }
+            }
+            Rectangle {
+                height: Math.min(root.add-files.length * 40px + 12px, 260px);
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: Theme.line2;
+                background: Theme.well;
+                ListView {
+                    x: 6px;
+                    y: 6px;
+                    width: parent.width - 12px;
+                    height: parent.height - 12px;
+                    for f in root.add-files: FileItem {
+                        data: f;
+                        toggled(v) => { root.add-toggle-file(f.index, v); }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            SwitchRow {
+                text: L.t("Adicionar pausado", "Add paused");
+                checked: root.add-paused;
+                toggled(v) => { root.add-paused = v; }
+                horizontal-stretch: 1;
+            }
+            Button {
+                text: L.t("Cancelar", "Cancel");
+                clicked => { root.add-skip(); }
+            }
+            Button {
+                text: L.t("Adicionar", "Add");
+                primary: true;
+                enabled: root.add-can-confirm;
+                clicked => { root.add-confirm(); }
+            }
+        }
+    }
+
+    if root.remove-open: Dialog {
+        card-width: 480px;
+        dismissed => { root.remove-open = false; }
+        Heading { text: L.t("Remover torrent?", "Remove torrent?"); font-size: 18px; }
+        Text { text: root.remove-name; color: Theme.text2; wrap: word-wrap; }
+        SwitchRow {
+            text: L.t("Também apagar os arquivos baixados", "Also delete the downloaded files");
+            detail: root.remove-files
+                ? L.t("Os arquivos vão ser apagados do disco. Não dá para desfazer.", "The files will be deleted from disk. This can't be undone.")
+                : L.t("Os arquivos ficam na pasta.", "The files stay in the folder.");
+            checked: root.remove-files;
+            toggled(v) => { root.remove-files = v; }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: end;
+            Button {
+                text: L.t("Cancelar", "Cancel");
+                clicked => { root.remove-open = false; }
+            }
+            Button {
+                text: root.remove-files ? L.t("Remover e apagar", "Remove and delete") : L.t("Remover", "Remove");
+                danger: true;
+                clicked => {
+                    root.confirm-remove(root.remove-id, root.remove-files);
+                    root.remove-open = false;
+                }
+            }
+        }
+    }
+
+    if root.limit-open: Dialog {
+        card-width: 420px;
+        dismissed => { root.limit-open = false; }
+        Heading {
+            text: root.limit-upload ? L.t("Limite de upload", "Upload limit") : L.t("Limite de download", "Download limit");
+            font-size: 18px;
+        }
+        Label {
+            text: L.t("Vale para todos os torrents juntos. Deixe vazio ou use 0 para não limitar.",
+                "Applies to all torrents together. Leave empty or use 0 for no limit.");
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+        TextField {
+            text <=> root.limit-text;
+            suffix: "KiB/s";
+            placeholder: L.t("Sem limite", "No limit");
+            init => { self.focus(); }
+            accepted => {
+                root.set-limit(root.limit-upload, root.limit-text);
+                root.limit-open = false;
+            }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            if (root.limit-upload ? root.up-limited : root.down-limited): Button {
+                text: L.t("Remover limite", "Remove limit");
+                danger: true;
+                clicked => {
+                    root.set-limit(root.limit-upload, "0");
+                    root.limit-open = false;
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Button {
+                text: L.t("Cancelar", "Cancel");
+                clicked => { root.limit-open = false; }
+            }
+            Button {
+                text: L.t("Aplicar", "Apply");
+                primary: true;
+                clicked => {
+                    root.set-limit(root.limit-upload, root.limit-text);
+                    root.limit-open = false;
+                }
+            }
+        }
+    }
+
+    if root.dragging: Rectangle {
+        background: #0E1013d8;
+        Rectangle {
+            x: 24px;
+            y: 24px;
+            width: parent.width - 48px;
+            height: parent.height - 48px;
+            border-radius: 18px;
+            border-width: 2px;
+            border-color: Theme.accent;
+            background: #5EE6A80d;
+            VerticalLayout {
+                alignment: center;
+                spacing: 10px;
+                HorizontalLayout {
+                    alignment: center;
+                    Icon { name: "down"; size: 40px; tint: Theme.accent; }
+                }
+                Text {
+                    text: L.t("Solte para adicionar", "Drop to add");
+                    horizontal-alignment: center;
+                    color: Theme.text;
+                    font-size: 20px;
+                    font-weight: 600;
+                }
+                Label { text: L.t("Arquivos .torrent", ".torrent files"); horizontal-alignment: center; font-size: 13px; }
+            }
+        }
+    }
+
+    // The software renderer only redraws what changed, but Windows drops the
+    // window's pixels while it's minimized, so a restore can leave stale or
+    // blank areas. Both colors are fully transparent; flipping between them
+    // marks the whole window dirty without drawing anything.
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        background: root.repaint ? #01000000 : #00000000;
+    }
+}

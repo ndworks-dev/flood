@@ -1,0 +1,449 @@
+// Theme and building blocks for Flood. The look follows OpenChroma: graphite
+// ground, one mint accent, IBM Plex type.
+
+import "fonts/IBMPlexSans-Regular.ttf";
+import "fonts/IBMPlexSans-Medium.ttf";
+import "fonts/IBMPlexSans-SemiBold.ttf";
+import "fonts/IBMPlexMono-Regular.ttf";
+
+export global Theme {
+    out property <color> bg: #0E1013;
+    out property <color> sidebar: #121418;
+    out property <color> panel: #16191E;
+    out property <color> panel-hover: #1A1E24;
+    out property <color> well: #0B0D10;
+    out property <color> line: #23272E;
+    out property <color> line2: #2C313A;
+    out property <color> line3: #3A404A;
+    out property <color> text: #E8EAED;
+    out property <color> text2: #B4BAC4;
+    out property <color> muted: #9AA1AC;
+    out property <color> accent: #5EE6A8;
+    out property <color> accent-hover: #7DEDBB;
+    out property <color> accent-bg: #1D2A25;
+    out property <color> accent-border: #3E8F6B;
+    out property <color> info: #6BC7F2;
+    out property <color> warn: #F2B04A;
+    out property <color> danger: #FF9C85;
+    out property <color> danger-line: #5A2A22;
+    out property <string> mono: "IBM Plex Mono";
+}
+
+// The UI language. Strings are written in both languages where they are
+// used: `L.t("Pausar", "Pause")`.
+export global L {
+    in property <bool> english;
+    public pure function t(pt: string, en: string) -> string {
+        return english ? en : pt;
+    }
+}
+
+// Stroke icons on a 24×24 grid.
+export component Icon inherits Path {
+    in property <string> name;
+    in property <color> tint: Theme.text2;
+    in property <length> size: 18px;
+    width: size;
+    height: size;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    fill: transparent;
+    stroke: tint;
+    stroke-width: 2px;
+    commands: name == "all" ? "M 4 6 L 20 6 M 4 12 L 20 12 M 4 18 L 20 18"
+        : name == "down" ? "M 12 4 L 12 18 M 6 12 L 12 18 L 18 12 M 5 21 L 19 21"
+        : name == "up" ? "M 12 20 L 12 6 M 6 12 L 12 6 L 18 12 M 5 3 L 19 3"
+        : name == "check" ? "M 5 12 L 10 17 L 20 7"
+        : name == "pause" ? "M 8 5 L 8 19 M 16 5 L 16 19"
+        : name == "play" ? "M 7 4 L 19 12 L 7 20 Z"
+        : name == "folder" ? "M 3 6 L 9 6 L 11 9 L 21 9 L 21 19 L 3 19 Z"
+        : name == "trash" ? "M 4 7 L 20 7 M 9 7 L 9 4 L 15 4 L 15 7 M 6 7 L 7 20 L 17 20 L 18 7"
+        : name == "settings" ? "M 4 7 L 20 7 M 4 17 L 20 17 M 9 4 L 9 10 M 15 14 L 15 20"
+        : name == "plus" ? "M 12 5 L 12 19 M 5 12 L 19 12"
+        : name == "magnet" ? "M 6 3 L 6 12 C 6 21 18 21 18 12 L 18 3 M 3 3 L 9 3 M 15 3 L 21 3 M 3 8 L 9 8 M 15 8 L 21 8"
+        : name == "close" ? "M 6 6 L 18 18 M 18 6 L 6 18"
+        : name == "file" ? "M 6 3 L 14 3 L 19 8 L 19 21 L 6 21 Z M 14 3 L 14 8 L 19 8"
+        : name == "done" ? "M 3 12 A 9 9 0 1 0 21 12 A 9 9 0 1 0 3 12 M 8 12 L 11 15 L 16 9"
+        : name == "gauge" ? "M 4 17 A 8 8 0 1 1 20 17 M 12 14 L 16 9"
+        : name == "refresh" ? "M 20 12 A 8 8 0 1 1 17.7 6.3 M 20 4 L 20 9 L 15 9"
+        : "";
+}
+
+export component Card inherits Rectangle {
+    background: Theme.panel;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: Theme.line;
+}
+
+export component Label inherits Text {
+    color: Theme.muted;
+    font-size: 12px;
+}
+
+export component Heading inherits Text {
+    color: Theme.text;
+    font-size: 15px;
+    font-weight: 600;
+}
+
+export component Button inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> primary;
+    in property <bool> danger;
+    in property <bool> enabled: true;
+    in property <length> height-hint: 40px;
+    callback clicked;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-enabled: enabled;
+    accessible-action-default => { if (enabled) { clicked(); } }
+    min-height: height-hint;
+    horizontal-stretch: 0;
+    border-radius: 10px;
+    border-width: primary ? 0 : 1px;
+    border-color: danger ? Theme.danger-line : Theme.line2;
+    opacity: enabled ? 1 : 0.45;
+    background: primary ? (touch.has-hover && enabled ? Theme.accent-hover : Theme.accent) : (touch.has-hover && enabled ? #1C2026 : Theme.panel);
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 8px;
+        alignment: center;
+        if root.icon != "": VerticalLayout {
+            alignment: center;
+            Icon {
+                name: root.icon;
+                size: 16px;
+                tint: root.primary ? Theme.bg : root.danger ? Theme.danger : Theme.text2;
+            }
+        }
+        Text {
+            text: root.text;
+            vertical-alignment: center;
+            color: root.primary ? Theme.bg : root.danger ? Theme.danger : Theme.text;
+            font-weight: root.primary ? 600 : 400;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Square icon-only button, for row actions.
+export component IconButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> tooltip;
+    in property <bool> danger;
+    callback clicked;
+    accessible-role: button;
+    accessible-label: tooltip;
+    accessible-action-default => { clicked(); }
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+    background: touch.has-hover ? #222730 : transparent;
+    Icon {
+        name: root.icon;
+        size: 17px;
+        tint: root.danger && touch.has-hover ? Theme.danger : touch.has-hover ? Theme.text : Theme.text2;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Text-like action, styled as a link.
+export component LinkButton inherits Rectangle {
+    in property <string> text;
+    callback clicked;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { clicked(); }
+    min-height: 28px;
+    HorizontalLayout {
+        Text {
+            text: root.text;
+            vertical-alignment: center;
+            color: touch.has-hover ? #8AF0C2 : Theme.accent;
+            font-weight: 500;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component Switch inherits Rectangle {
+    in property <bool> checked;
+    callback toggled(bool);
+    accessible-role: switch;
+    accessible-checkable: true;
+    accessible-checked: checked;
+    accessible-action-default => { toggled(!checked); }
+    width: 34px;
+    height: 20px;
+    border-radius: 10px;
+    background: checked ? Theme.accent : Theme.line3;
+    Rectangle {
+        x: root.checked ? 16px : 2px;
+        y: 2px;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: Theme.bg;
+        animate x { duration: 120ms; }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(!root.checked); }
+    }
+}
+
+// A switch with its label; the whole row is clickable.
+export component SwitchRow inherits Rectangle {
+    in property <string> text;
+    in property <string> detail;
+    in property <bool> checked;
+    callback toggled(bool);
+    accessible-role: switch;
+    accessible-label: text;
+    accessible-checkable: true;
+    accessible-checked: checked;
+    accessible-action-default => { toggled(!checked); }
+    HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Switch { checked: root.checked; toggled(v) => { root.toggled(v); } }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            Text { text: root.text; color: Theme.text; wrap: word-wrap; }
+            if root.detail != "": Label { text: root.detail; wrap: word-wrap; }
+        }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(!root.checked); }
+    }
+}
+
+export component Checkbox inherits Rectangle {
+    in property <bool> checked;
+    callback toggled(bool);
+    accessible-role: checkbox;
+    accessible-checkable: true;
+    accessible-checked: checked;
+    accessible-action-default => { toggled(!checked); }
+    width: 18px;
+    height: 18px;
+    border-radius: 5px;
+    border-width: checked ? 0 : 1.5px;
+    border-color: touch.has-hover ? Theme.muted : Theme.line3;
+    background: checked ? Theme.accent : transparent;
+    if root.checked: Icon {
+        name: "check";
+        size: 14px;
+        tint: Theme.bg;
+        stroke-width: 3px;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(!root.checked); }
+    }
+}
+
+// Bordered single-line text input, with an optional unit after the text.
+export component TextField inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> suffix;
+    in property <string> placeholder;
+    in property <length> font-size: 14px;
+    callback edited(string);
+    callback accepted(string);
+    min-height: 40px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent-border : Theme.line2;
+    background: Theme.bg;
+    forward-focus: input;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 6px;
+        Rectangle {
+            horizontal-stretch: 1;
+            input := TextInput {
+                width: 100%;
+                height: 100%;
+                vertical-alignment: center;
+                color: Theme.text;
+                font-size: root.font-size;
+                single-line: true;
+                edited => { root.edited(self.text); }
+                accepted => { root.accepted(self.text); }
+            }
+            if input.text == "" && root.placeholder != "": Text {
+                x: 0;
+                width: 100%;
+                height: 100%;
+                text: root.placeholder;
+                vertical-alignment: center;
+                color: Theme.line3;
+                font-size: root.font-size;
+            }
+        }
+        if root.suffix != "": Text {
+            text: root.suffix;
+            vertical-alignment: center;
+            color: Theme.muted;
+            font-size: 13px;
+        }
+    }
+}
+
+// Thin progress bar; the fill color says what the torrent is doing.
+export component Bar inherits Rectangle {
+    in property <float> progress;
+    in property <color> fill: Theme.accent;
+    height: 4px;
+    border-radius: 2px;
+    background: Theme.line2;
+    clip: true;
+    Rectangle {
+        x: 0;
+        width: Math.clamp(root.progress, 0, 1) * root.width;
+        height: root.height;
+        border-radius: 2px;
+        background: root.fill;
+    }
+}
+
+// Read-only path display, in the mono face.
+export component PathWell inherits Rectangle {
+    in property <string> text;
+    min-height: 40px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Theme.line2;
+    background: Theme.well;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        Text {
+            text: root.text;
+            vertical-alignment: center;
+            color: Theme.text2;
+            font-family: Theme.mono;
+            font-size: 13px;
+            overflow: elide;
+        }
+    }
+}
+
+// Dimmed full-window backdrop with a centered card; swallows clicks so the
+// page behind can't be used while it is open.
+export component Dialog inherits Rectangle {
+    in property <length> card-width: 560px;
+    callback dismissed;
+    background: #000000a8;
+    TouchArea {
+        clicked => { root.dismissed(); }
+    }
+    Card {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: Math.min(root.card-width, parent.width - 48px);
+        height: Math.min(self.preferred-height, parent.height - 48px);
+        border-color: Theme.line2;
+        // Clicks inside the card must not dismiss it.
+        TouchArea { }
+        VerticalLayout {
+            padding: 26px;
+            spacing: 16px;
+            @children
+        }
+    }
+}
+
+// One choice out of a few, as a row of joined buttons.
+export component Segmented inherits Rectangle {
+    in property <[string]> options;
+    in property <int> selected;
+    callback changed(int);
+    height: 36px;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: Theme.line2;
+    background: Theme.bg;
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 3px;
+        for option[i] in root.options: Rectangle {
+            accessible-role: button;
+            accessible-label: option;
+            accessible-action-default => { root.changed(i); }
+            min-width: label.preferred-width + 28px;
+            border-radius: 7px;
+            background: i == root.selected ? Theme.accent-bg : seg-touch.has-hover ? Theme.panel-hover : transparent;
+            border-width: i == root.selected ? 1px : 0;
+            border-color: Theme.accent-border;
+            label := Text {
+                text: option;
+                color: i == root.selected ? Theme.text : Theme.text2;
+                font-size: 13px;
+                font-weight: i == root.selected ? 500 : 400;
+            }
+            seg-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.changed(i); }
+            }
+        }
+    }
+}
+
+// Small icon button that shows its tip above itself on hover. The tip is
+// drawn outside the button, so place it where nothing clips that area.
+export component TipButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> tip;
+    in property <color> tint: Theme.muted;
+    callback clicked;
+    accessible-role: button;
+    accessible-label: tip;
+    accessible-action-default => { clicked(); }
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+    background: tip-touch.has-hover ? #222730 : transparent;
+    Icon {
+        name: root.icon;
+        size: 15px;
+        tint: tip-touch.has-hover ? Theme.text : root.tint;
+    }
+    tip-touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    if tip-touch.has-hover && root.tip != "": Rectangle {
+        // Right-aligned with the button, so it grows into the sidebar.
+        x: root.width - self.width;
+        y: -self.height - 6px;
+        width: tip-text.preferred-width + 20px;
+        height: 28px;
+        border-radius: 7px;
+        background: Theme.text;
+        tip-text := Text {
+            text: root.tip;
+            color: Theme.bg;
+            font-size: 12px;
+        }
+    }
+}
