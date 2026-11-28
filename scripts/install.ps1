@@ -5,12 +5,12 @@ Install, update or remove Flood from its GitHub releases.
 .DESCRIPTION
 Install or update to the latest release:
 
-    irm https://github.com/__REPO__/releases/latest/download/install.ps1 | iex
+    irm https://ndworks.dev/flood/install.ps1 | iex
 
 A specific version, or uninstall:
 
-    & ([scriptblock]::Create((irm https://github.com/__REPO__/releases/latest/download/install.ps1))) -Version 0.2.0
-    & ([scriptblock]::Create((irm https://github.com/__REPO__/releases/latest/download/install.ps1))) -Uninstall
+    & ([scriptblock]::Create((irm https://ndworks.dev/flood/install.ps1))) -Version 0.2.0
+    & ([scriptblock]::Create((irm https://ndworks.dev/flood/install.ps1))) -Uninstall
 
 Flood installs for the current user only, under %LOCALAPPDATA%\Programs\Flood,
 so no administrator rights are needed. It also appears in Settings > Apps,

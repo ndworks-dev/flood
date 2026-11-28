@@ -64,7 +64,8 @@ jobs:
           if (-not $version) { $version = 'dev' }
           New-Item -ItemType Directory dist, out | Out-Null
           Copy-Item target/release/flood.exe dist/
-          # The font license has to travel with the fonts built into the exe.
+          # The licenses' warranty disclaimers have to travel with the binary.
+          Copy-Item LICENSE dist/LICENSE.txt
           Copy-Item ui/fonts/LICENSE.txt dist/LICENSE-fonts.txt
           Compress-Archive -Path dist/* -DestinationPath "out/Flood-$version-windows-x64.zip"
           # The installer learns which repository to download from here.
@@ -90,7 +91,7 @@ jobs:
             echo "Install or update from PowerShell:"
             echo
             echo '```powershell'
-            echo "irm https://github.com/${{ github.repository }}/releases/latest/download/install.ps1 | iex"
+            echo "irm https://ndworks.dev/flood/install.ps1 | iex"
             echo '```'
             echo
             cat notes.md

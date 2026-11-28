@@ -18,6 +18,7 @@ use tokio::runtime::Handle;
 use crate::i18n::{self, Language};
 use crate::settings::Settings;
 use crate::update::{self, Release};
+use crate::window::{self, WindowState};
 use crate::{AppWindow, FileRow, L, TorrentDetail, TorrentRow, TorrentState, assoc, tr};
 
 /// How long to wait for a magnet's metadata before giving up.
@@ -202,6 +203,7 @@ impl App {
         ui.set_counts(ModelRc::from(app.counts.clone()));
         ui.set_detail_files(ModelRc::from(app.detail_files.clone()));
         ui.set_add_files(ModelRc::from(app.add_files.clone()));
+        ui.set_set_tray(app.settings.minimize_to_tray);
         ui.set_set_folder(app.settings.download_dir.display().to_string().into());
         ui.set_set_ask(app.settings.ask_on_add);
         ui.set_set_peer_limit(app.settings.peer_limit.to_string().into());
@@ -279,13 +281,8 @@ impl App {
 
     /// Arguments from a second launch (file association, magnet link).
     pub fn on_forwarded(&mut self, args: Vec<String>) {
-        if let Some(ui) = self.ui() {
-            use slint::winit_030::WinitWindowAccessor;
-            ui.window().with_winit_window(|w| {
-                w.set_minimized(false);
-                w.focus_window();
-            });
-        }
+        // Also brings it back from the tray.
+        window::show();
         for arg in args {
             self.add(Source::from_arg(&arg));
         }
@@ -342,6 +339,8 @@ impl App {
         self.add_files.set_vec(p.file_rows());
         self.update_add_summary();
         ui.set_add_open(true);
+        // The dialog needs an answer; don't leave it hidden in the tray.
+        window::show();
     }
 
     fn update_add_summary(&self) {
@@ -720,6 +719,20 @@ impl App {
         ui.set_assoc_registered(s.registered);
     }
 
+    pub fn set_minimize_to_tray(&mut self, on: bool) {
+        self.settings.minimize_to_tray = on;
+        window::set_tray_enabled(on);
+        if let Some(ui) = self.ui() {
+            ui.set_set_tray(on);
+        }
+        self.save_settings();
+    }
+
+    pub fn save_window_state(&mut self, state: WindowState) {
+        self.settings.window = Some(state);
+        self.save_settings();
+    }
+
     // ------------------------------------------------------------ language
 
     pub fn change_language(&mut self, index: i32) {
@@ -805,6 +818,7 @@ impl App {
                         // main() starts it once this process has let go of
                         // the session and the single-instance pipe.
                         update::restart_into(exe);
+                        window::capture();
                         if let Some(ui) = app.ui() {
                             let _ = ui.hide();
                         }
@@ -882,6 +896,7 @@ impl App {
         let total_up: f64 = items.iter().map(|i| i.up).sum();
         ui.set_total_down(format_speed(total_down).into());
         ui.set_total_up(format_speed(total_up).into());
+        window::set_tray_tip(&format!("Flood\n↓ {}   ↑ {}", format_speed(total_down), format_speed(total_up)));
 
         if self.selected.is_some_and(|id| !items.iter().any(|i| i.row.id == id as i32)) {
             self.selected = None;

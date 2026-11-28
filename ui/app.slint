@@ -346,6 +346,7 @@ export component AppWindow inherits Window {
     // Settings
     in property <string> set-folder;
     in property <bool> set-ask;
+    in property <bool> set-tray;
     in-out property <string> set-down-limit;
     in-out property <string> set-up-limit;
     // What the limit fields held when last applied; the Apply button lights
@@ -388,6 +389,7 @@ export component AppWindow inherits Window {
     callback set-limit(bool, string);
     callback change-default-folder();
     callback set-ask-on-add(bool);
+    callback set-minimize-to-tray(bool);
     callback apply-limits();
     callback set-peer-limit-text(string);
     callback associate();
@@ -811,6 +813,21 @@ export component AppWindow inherits Window {
                                     font-size: 13px;
                                     wrap: word-wrap;
                                 }
+                            }
+                        }
+                    }
+
+                    Card {
+                        VerticalLayout {
+                            padding: 22px;
+                            spacing: 14px;
+                            Heading { text: L.t("Janela", "Window"); }
+                            SwitchRow {
+                                text: L.t("Minimizar para a bandeja", "Minimize to the tray");
+                                detail: L.t("Ao minimizar, a janela sai da barra de tarefas e o Flood continua baixando. O ícone na bandeja traz a janela de volta.",
+                                    "When minimized, the window leaves the taskbar and Flood keeps downloading. The tray icon brings the window back.");
+                                checked: root.set-tray;
+                                toggled(v) => { root.set-minimize-to-tray(v); }
                             }
                         }
                     }

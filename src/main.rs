@@ -6,6 +6,7 @@ mod i18n;
 mod instance;
 mod settings;
 mod update;
+mod window;
 
 use std::net::Ipv6Addr;
 use std::path::PathBuf;
@@ -62,6 +63,8 @@ fn run() -> anyhow::Result<()> {
         .block_on(create_session(session_dir.clone(), settings.peer_limit))
         .with_context(|| tr!("Não foi possível iniciar o BitTorrent", "Couldn't start BitTorrent"))?;
 
+    let window_state = settings.window;
+    let tray = settings.minimize_to_tray;
     let ui = AppWindow::new()?;
     App::install(&ui, rt.handle().clone(), session.clone(), session_dir, settings);
     wire_callbacks(&ui);
@@ -109,7 +112,17 @@ fn run() -> anyhow::Result<()> {
         });
     }
 
-    ui.run()?;
+    window::prepare(&ui, window_state);
+    ui.show()?;
+    // Opened to add something: show the window even if it was in the tray.
+    window::install(&ui, window_state, tray, args.is_empty());
+    slint::run_event_loop()?;
+    let _ = ui.hide();
+    window::remove_tray_icon();
+    if let Some(state) = window::final_state() {
+        with_app(|app| app.save_window_state(state));
+    }
+
     rt.block_on(session.stop());
     // Closes the single-instance pipe, which a restart after an update needs.
     // A plain drop would wait out an update check still talking to GitHub.
@@ -182,6 +195,7 @@ fn wire_callbacks(ui: &AppWindow) {
     on!(on_check_update, |app| app.check_update(true));
     on!(on_install_update, |app| app.install_update());
     on!(on_open_release_notes, |app| app.open_release_notes());
+    on!(on_set_minimize_to_tray, |app, on: bool| app.set_minimize_to_tray(on));
     on!(on_set_peer_limit_text, |app, text: SharedString| app.set_peer_limit_text(&text));
     on!(on_associate, |app| app.associate());
     on!(on_unassociate, |app| app.unassociate());

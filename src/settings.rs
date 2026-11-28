@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::Language;
+use crate::window::WindowState;
 
 pub const DEFAULT_PEER_LIMIT: u32 = 200;
 
@@ -21,6 +22,10 @@ pub struct Settings {
     /// starts, so a change applies after a restart.
     pub peer_limit: u32,
     pub language: Language,
+    /// Minimizing hides the window in the tray.
+    pub minimize_to_tray: bool,
+    /// Where the window was when Flood last closed.
+    pub window: Option<WindowState>,
 }
 
 impl Default for Settings {
@@ -32,6 +37,8 @@ impl Default for Settings {
             upload_limit_kib: 0,
             peer_limit: DEFAULT_PEER_LIMIT,
             language: Language::System,
+            minimize_to_tray: true,
+            window: None,
         }
     }
 }
