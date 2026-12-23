@@ -107,7 +107,7 @@ pub fn latest_release() -> Result<Release, String> {
     Ok(Release { version, page, zip_name, zip_url, sums_url })
 }
 
-fn sha256(data: &[u8]) -> Result<[u8; 32], String> {
+pub(crate) fn sha256(data: &[u8]) -> Result<[u8; 32], String> {
     use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
     let len = u32::try_from(data.len()).map_err(|_| "file too large to hash".to_owned())?;
     let mut out = [0u8; 32];

@@ -2,6 +2,7 @@
 
 mod app;
 mod assoc;
+mod http;
 mod i18n;
 mod instance;
 mod settings;
@@ -41,7 +42,10 @@ fn main() {
 }
 
 fn run() -> anyhow::Result<()> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // From the Run key (see assoc::set_autostart): start in the tray.
+    let start_hidden = args.iter().any(|a| a == "--tray");
+    args.retain(|a| a != "--tray");
     let settings = Settings::load();
     i18n::select(settings.language);
 
@@ -115,13 +119,15 @@ fn run() -> anyhow::Result<()> {
     window::prepare(&ui, window_state);
     ui.show()?;
     // Opened to add something: show the window even if it was in the tray.
-    window::install(&ui, window_state, tray, args.is_empty());
+    window::install(&ui, window_state, tray, args.is_empty(), start_hidden && args.is_empty());
     slint::run_event_loop()?;
     let _ = ui.hide();
     window::remove_tray_icon();
     if let Some(state) = window::final_state() {
         with_app(|app| app.save_window_state(state));
     }
+    // Where every running download got to; the runtime stops them below.
+    with_app(|app| app.save_downloads());
 
     rt.block_on(session.stop());
     // Closes the single-instance pipe, which a restart after an update needs.
@@ -196,6 +202,9 @@ fn wire_callbacks(ui: &AppWindow) {
     on!(on_install_update, |app| app.install_update());
     on!(on_open_release_notes, |app| app.open_release_notes());
     on!(on_set_minimize_to_tray, |app, on: bool| app.set_minimize_to_tray(on));
+    on!(on_set_watch_clipboard, |app, on: bool| app.set_watch_clipboard(on));
+    on!(on_change_autostart, |app, on: bool| app.set_autostart(on));
+    on!(on_set_connections_text, |app, text: SharedString| app.set_connections_text(&text));
     on!(on_set_peer_limit_text, |app, text: SharedString| app.set_peer_limit_text(&text));
     on!(on_associate, |app| app.associate());
     on!(on_unassociate, |app| app.unassociate());

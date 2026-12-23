@@ -5,9 +5,11 @@ use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use librqbit::api::TorrentIdOrHash;
@@ -15,6 +17,7 @@ use librqbit::{AddTorrent, AddTorrentOptions, AddTorrentResponse, Magnet, Manage
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel, Weak};
 use tokio::runtime::Handle;
 
+use crate::http::{self, Download, Probe};
 use crate::i18n::{self, Language};
 use crate::settings::Settings;
 use crate::update::{self, Release};
@@ -25,11 +28,15 @@ use crate::{AppWindow, FileRow, L, TorrentDetail, TorrentRow, TorrentState, asso
 const METADATA_TIMEOUT: Duration = Duration::from_secs(180);
 /// Past this, more connections mostly cost memory and router state.
 const MAX_PEER_LIMIT: u32 = 2000;
+/// Like IDM's maximum.
+const MAX_CONNECTIONS: u32 = 32;
 /// One block; see `App::apply_limits`.
 const MIN_LIMIT_KIB: u32 = 16;
 /// How often to look for a new release, and how soon to retry a failed look.
 const UPDATE_EVERY: Duration = Duration::from_secs(6 * 3600);
 const UPDATE_RETRY: Duration = Duration::from_secs(15 * 60);
+/// List ids from here on are HTTP downloads; below are librqbit's torrent ids.
+const HTTP_ID: usize = 1 << 24;
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -74,22 +81,38 @@ struct PendingFile {
     padding: bool,
 }
 
-/// A torrent whose metadata we have, waiting in the add dialog.
+enum Kind {
+    Torrent {
+        info_hash: librqbit::dht::Id20,
+        /// librqbit's own sub-folder for multi-file torrents (empty otherwise).
+        sub_folder: PathBuf,
+        torrent_bytes: Vec<u8>,
+        peers: Vec<SocketAddr>,
+    },
+    Http(Probe),
+}
+
+/// A torrent whose metadata we have, or a link the server described,
+/// waiting in the add dialog.
 struct Pending {
     name: String,
-    info_hash: librqbit::dht::Id20,
+    kind: Kind,
     files: Vec<PendingFile>,
     wanted: Vec<bool>,
-    /// librqbit's own sub-folder for multi-file torrents (empty otherwise).
-    sub_folder: PathBuf,
     base: PathBuf,
-    torrent_bytes: Vec<u8>,
-    peers: Vec<SocketAddr>,
 }
 
 impl Pending {
+    fn http(probe: Probe, base: PathBuf) -> Self {
+        let file = PendingFile { name: probe.name.clone(), len: probe.size.unwrap_or(0), padding: false };
+        Pending { name: probe.name.clone(), kind: Kind::Http(probe), files: vec![file], wanted: vec![true], base }
+    }
+
     fn folder(&self) -> PathBuf {
-        self.base.join(&self.sub_folder)
+        match &self.kind {
+            Kind::Torrent { sub_folder, .. } => self.base.join(sub_folder),
+            Kind::Http(_) => self.base.clone(),
+        }
     }
 
     fn real_files(&self) -> impl Iterator<Item = (usize, &PendingFile)> {
@@ -103,6 +126,9 @@ impl Pending {
     fn summary(&self) -> String {
         let count = self.real_files().count();
         let total: u64 = self.real_files().map(|(_, f)| f.len).sum();
+        if let Kind::Http(Probe { size: None, .. }) = self.kind {
+            return tr!("1 arquivo · tamanho desconhecido", "1 file · unknown size");
+        }
         if count == 1 {
             return tr!("1 arquivo · {}", "1 file · {}", format_bytes(total));
         }
@@ -167,6 +193,11 @@ pub struct App {
     toast_timer: Timer,
     ticks: u32,
     update: UpdateState,
+    downloads: Vec<Download>,
+    client: reqwest::Client,
+    /// The link last offered from the clipboard; clicking the notification
+    /// adds it.
+    clip: String,
 }
 
 /// One torrent as the list sees it, before filtering.
@@ -198,6 +229,9 @@ impl App {
             toast_timer: Timer::default(),
             ticks: 0,
             update: UpdateState { phase: UpdatePhase::Idle, latest: None, checked: None, error: None, install_failed: false },
+            downloads: http::load(HTTP_ID),
+            client: http::client(),
+            clip: String::new(),
         };
         ui.set_torrents(ModelRc::from(app.torrents.clone()));
         ui.set_counts(ModelRc::from(app.counts.clone()));
@@ -206,6 +240,10 @@ impl App {
         ui.set_set_tray(app.settings.minimize_to_tray);
         ui.set_set_folder(app.settings.download_dir.display().to_string().into());
         ui.set_set_ask(app.settings.ask_on_add);
+        ui.set_set_clipboard(app.settings.watch_clipboard);
+        ui.set_set_autostart(assoc::autostart());
+        ui.set_set_connections(app.settings.connections.to_string().into());
+        http::CONNECTIONS.store(app.settings.connections.clamp(1, MAX_CONNECTIONS) as usize, Ordering::Relaxed);
         ui.set_set_peer_limit(app.settings.peer_limit.to_string().into());
         APP.with(|a| *a.borrow_mut() = Some(app));
         with_app(|app| {
@@ -214,6 +252,11 @@ impl App {
             app.show_limit_fields();
             app.update_peer_limit_note();
             app.update_assoc();
+            for d in &mut app.downloads {
+                if d.state == http::State::Running {
+                    d.start(&app.rt, &app.client, &app.session);
+                }
+            }
             app.refresh();
         });
         update::clean_up();
@@ -241,6 +284,38 @@ impl App {
     // ------------------------------------------------------------ adding
 
     pub fn add(&mut self, source: Source) {
+        match source {
+            Source::Url(url) if http::is_http(&url) && !link_path(&url).to_ascii_lowercase().ends_with(".torrent") => self.add_http(url),
+            source => self.add_torrent(source),
+        }
+    }
+
+    /// Ask the server about the link first: its name, its size, and whether
+    /// it can resume. A .torrent behind the link goes to the torrent side.
+    fn add_http(&mut self, url: String) {
+        if self.downloads.iter().any(|d| d.url == url) {
+            self.toast(tr!("Esse link já está na lista", "That link is already in the list"));
+            return;
+        }
+        self.resolving += 1;
+        self.show_resolving();
+        let client = self.client.clone();
+        let base = self.settings.download_dir.clone();
+        self.rt.spawn(async move {
+            let result = http::probe(&client, &url).await;
+            post(move |app| {
+                app.resolving -= 1;
+                app.show_resolving();
+                match result {
+                    Ok(p) if p.torrent => app.add_torrent(Source::Url(p.url)),
+                    Ok(p) => app.on_resolved(Pending::http(p, base)),
+                    Err(e) => app.toast(tr!("Não foi possível abrir o link: {e}", "Couldn't open the link: {e}")),
+                }
+            });
+        });
+    }
+
+    fn add_torrent(&mut self, source: Source) {
         if let Source::Url(url) = &source
             && let Some(hash) = Magnet::parse(url).ok().and_then(|m| m.as_id20())
             && self.session.get(TorrentIdOrHash::Hash(hash)).is_some()
@@ -301,8 +376,16 @@ impl App {
     }
 
     fn on_resolved(&mut self, p: Pending) {
-        let queued = self.queue.iter().any(|q| q.info_hash == p.info_hash);
-        if queued || self.session.get(TorrentIdOrHash::Hash(p.info_hash)).is_some() {
+        let same = |q: &Pending| match (&q.kind, &p.kind) {
+            (Kind::Torrent { info_hash: a, .. }, Kind::Torrent { info_hash: b, .. }) => a == b,
+            (Kind::Http(a), Kind::Http(b)) => a.url == b.url,
+            _ => false,
+        };
+        let listed = match &p.kind {
+            Kind::Torrent { info_hash, .. } => self.session.get(TorrentIdOrHash::Hash(*info_hash)).is_some(),
+            Kind::Http(probe) => self.downloads.iter().any(|d| d.url == probe.url),
+        };
+        if listed || self.queue.iter().any(same) {
             self.toast(tr!("{} já está na lista", "{} is already in the list", p.name));
             return;
         }
@@ -335,6 +418,7 @@ impl App {
             return;
         }
         ui.set_add_name(p.name.clone().into());
+        ui.set_add_http(matches!(p.kind, Kind::Http(_)));
         ui.set_add_paused(false);
         self.add_files.set_vec(p.file_rows());
         self.update_add_summary();
@@ -396,19 +480,23 @@ impl App {
     fn commit(&mut self, p: Pending, paused: bool) {
         let all = p.real_files().all(|(i, _)| p.wanted[i]);
         let only_files = (!all).then(|| p.real_files().filter(|(i, _)| p.wanted[*i]).map(|(i, _)| i).collect());
+        let folder = p.folder();
+        let (bytes, peers) = match p.kind {
+            Kind::Http(probe) => return self.start_http(&probe, folder, paused),
+            Kind::Torrent { torrent_bytes, peers, .. } => (torrent_bytes, peers),
+        };
         let opts = AddTorrentOptions {
             paused,
             // Lets a torrent resume on top of files already on disk; they
             // are checked against the piece hashes first.
             overwrite: true,
-            output_folder: Some(p.folder().to_string_lossy().into_owned()),
+            output_folder: Some(folder.to_string_lossy().into_owned()),
             only_files,
-            initial_peers: Some(p.peers),
+            initial_peers: Some(peers),
             ..Default::default()
         };
         let session = self.session.clone();
         let name = p.name;
-        let bytes = p.torrent_bytes;
         self.rt.spawn(async move {
             let msg = match session.add_torrent(AddTorrent::from_bytes(bytes), Some(opts)).await {
                 Ok(AddTorrentResponse::AlreadyManaged(..)) => tr!("{name} já está na lista", "{name} is already in the list"),
@@ -420,6 +508,113 @@ impl App {
                 app.refresh();
             });
         });
+    }
+
+    // ------------------------------------------------------------ HTTP downloads
+
+    fn start_http(&mut self, probe: &Probe, folder: PathBuf, paused: bool) {
+        let id = self.downloads.last().map_or(HTTP_ID, |d| d.id + 1);
+        let name = self.free_name(&folder, &probe.name);
+        let mut d = Download::new(id, probe, folder, name);
+        if !paused {
+            d.start(&self.rt, &self.client, &self.session);
+        }
+        self.toast(tr!("Adicionado: {}", "Added: {}", d.name));
+        self.downloads.push(d);
+        self.save_downloads();
+        self.refresh();
+    }
+
+    /// `name`, or `name (2)` and so on when the folder or the list has it.
+    fn free_name(&self, folder: &Path, name: &str) -> String {
+        let (stem, ext) = match name.rsplit_once('.') {
+            Some((stem, ext)) if !stem.is_empty() => (stem, format!(".{ext}")),
+            _ => (name, String::new()),
+        };
+        (1..)
+            .map(|n| if n == 1 { name.to_owned() } else { format!("{stem} ({n}){ext}") })
+            .find(|n| {
+                !folder.join(n).exists()
+                    && !folder.join(format!("{n}.part")).exists()
+                    && !self.downloads.iter().any(|d| d.folder == folder && d.name == *n)
+            })
+            .unwrap_or_else(|| name.to_owned())
+    }
+
+    fn download_mut(&mut self, id: i32) -> Option<&mut Download> {
+        self.downloads.iter_mut().find(|d| d.id as i32 == id)
+    }
+
+    /// A download's task ended on its own: complete, or out of retries.
+    pub fn http_finished(&mut self, id: usize, result: Result<(), String>) {
+        let Some(d) = self.download_mut(id as i32) else { return };
+        d.finished(result);
+        self.save_downloads();
+        self.refresh();
+    }
+
+    pub fn save_downloads(&mut self) {
+        if let Err(e) = http::save(&self.downloads) {
+            self.toast(tr!("Não foi possível salvar a lista de downloads: {e}", "Couldn't save the download list: {e}"));
+        }
+    }
+
+    /// Text copied anywhere. A file link or a magnet gets a notification
+    /// that adds it when clicked.
+    pub fn on_clipboard(&mut self, text: String) {
+        let link = text.trim();
+        if !self.settings.watch_clipboard || link.len() > 4096 || link.contains(char::is_whitespace) || link == self.clip {
+            return;
+        }
+        let magnet = Magnet::parse(link).ok().and_then(|m| m.as_id20());
+        let new = match magnet {
+            Some(hash) => self.session.get(TorrentIdOrHash::Hash(hash)).is_none(),
+            None => http::looks_like_file(link) && !self.downloads.iter().any(|d| d.url == link),
+        };
+        if !new {
+            return;
+        }
+        self.clip = link.to_owned();
+        let name = if magnet.is_some() { magnet_label(link) } else { http_label(link) };
+        window::notify(
+            &tr!("Baixar com o Flood?", "Download with Flood?"),
+            &tr!("{name}\nClique para baixar.", "{name}\nClick to download."),
+        );
+    }
+
+    /// The clipboard notification was clicked.
+    pub fn accept_clip(&mut self) {
+        if !self.clip.is_empty() {
+            self.add(Source::Url(self.clip.clone()));
+        }
+    }
+
+    /// Applies to downloads started or resumed afterwards.
+    pub fn set_connections_text(&mut self, text: &str) {
+        let Ok(n) = text.trim().parse::<u32>() else { return };
+        if !(1..=MAX_CONNECTIONS).contains(&n) {
+            return;
+        }
+        self.settings.connections = n;
+        http::CONNECTIONS.store(n as usize, Ordering::Relaxed);
+        self.save_settings();
+    }
+
+    pub fn set_autostart(&mut self, on: bool) {
+        if let Err(e) = assoc::set_autostart(on) {
+            self.toast(tr!("Não foi possível alterar o início com o Windows: {e}", "Couldn't change starting with Windows: {e}"));
+        }
+        if let Some(ui) = self.ui() {
+            ui.set_set_autostart(assoc::autostart());
+        }
+    }
+
+    pub fn set_watch_clipboard(&mut self, on: bool) {
+        self.settings.watch_clipboard = on;
+        if let Some(ui) = self.ui() {
+            ui.set_set_clipboard(on);
+        }
+        self.save_settings();
     }
 
     // ------------------------------------------------------------ torrent actions
@@ -442,6 +637,21 @@ impl App {
     }
 
     pub fn toggle_pause(&mut self, id: i32) {
+        let (rt, client, session) = (self.rt.clone(), self.client.clone(), self.session.clone());
+        if let Some(d) = self.download_mut(id) {
+            match d.state {
+                http::State::Done => return,
+                http::State::Running => {
+                    d.stop();
+                    d.state = http::State::Paused;
+                }
+                // Paused or failed: try again.
+                _ => d.start(&rt, &client, &session),
+            }
+            self.save_downloads();
+            self.refresh();
+            return;
+        }
         let Some(h) = self.handle(id) else { return };
         let session = self.session.clone();
         self.rt.spawn(async move {
@@ -458,6 +668,19 @@ impl App {
     }
 
     pub fn open_folder(&mut self, id: i32) {
+        if let Some(d) = self.download_mut(id) {
+            // Point at the file itself once it exists.
+            let file = [d.path(), d.part_path()].into_iter().find(|p| p.exists());
+            let mut cmd = std::process::Command::new("explorer");
+            match file {
+                Some(f) => cmd.raw_arg(format!("/select,\"{}\"", f.display())),
+                None => cmd.arg(&d.folder),
+            };
+            if let Err(e) = cmd.spawn() {
+                self.toast(tr!("Não foi possível abrir a pasta: {e}", "Couldn't open the folder: {e}"));
+            }
+            return;
+        }
         let Some(h) = self.handle(id) else { return };
         let mut dir = h.output_folder().to_path_buf();
         // Nothing written yet: open the closest folder that exists.
@@ -473,9 +696,16 @@ impl App {
     }
 
     pub fn ask_remove(&mut self, id: i32) {
-        let (Some(ui), Some(h)) = (self.ui(), self.handle(id)) else { return };
+        let Some(ui) = self.ui() else { return };
+        let name = match self.download_mut(id) {
+            Some(d) => d.name.clone(),
+            None => match self.handle(id) {
+                Some(h) => torrent_name(&h),
+                None => return,
+            },
+        };
         ui.set_remove_id(id);
-        ui.set_remove_name(torrent_name(&h).into());
+        ui.set_remove_name(name.into());
         ui.set_remove_files(false);
         ui.set_remove_open(true);
     }
@@ -484,6 +714,21 @@ impl App {
         let Ok(tid) = usize::try_from(id) else { return };
         if self.selected == Some(tid) {
             self.select(-1);
+        }
+        if let Some(i) = self.downloads.iter().position(|d| d.id == tid) {
+            let mut d = self.downloads.remove(i);
+            d.stop();
+            let deleted = !delete_files || [d.part_path(), d.path()].iter().filter(|p| p.exists()).all(|p| std::fs::remove_file(p).is_ok());
+            self.save_downloads();
+            self.toast(match (delete_files, deleted) {
+                (true, true) => tr!("Download e arquivo apagados", "Download and file deleted"),
+                (true, false) => {
+                    tr!("Download removido, mas o arquivo não pôde ser apagado", "Download removed, but the file couldn't be deleted")
+                }
+                _ => tr!("Download removido", "Download removed"),
+            });
+            self.refresh();
+            return;
         }
         let session = self.session.clone();
         self.rt.spawn(async move {
@@ -877,6 +1122,14 @@ impl App {
 
         let mut items: Vec<Item> = self.session.with_torrents(|iter| iter.map(|(id, h)| make_item(id, h)).collect());
         items.sort_unstable_by_key(|i| i.row.id);
+        for d in &mut self.downloads {
+            d.sample_speed();
+        }
+        items.extend(self.downloads.iter().map(http_item));
+        // Saved now and then, so a crash loses little of a running download.
+        if self.ticks.is_multiple_of(10) && self.downloads.iter().any(Download::is_running) {
+            self.save_downloads();
+        }
 
         let downloading = |i: &Item| matches!(i.row.state, TorrentState::Downloading | TorrentState::Checking | TorrentState::Metadata);
         let stopped = |i: &Item| matches!(i.row.state, TorrentState::Paused | TorrentState::Error);
@@ -919,6 +1172,33 @@ impl App {
     }
 
     fn refresh_detail(&mut self, ui: &AppWindow) {
+        if let Some(d) = self.selected.and_then(|id| self.downloads.iter().find(|d| d.id == id)) {
+            ui.set_detail(TorrentDetail {
+                id: d.id as i32,
+                http: true,
+                name: d.name.clone().into(),
+                folder: d.folder.display().to_string().into(),
+                hash: d.url.clone().into(),
+                size: d.size.map(format_bytes).unwrap_or_else(|| "—".to_owned()).into(),
+                downloaded: format_bytes(d.downloaded()).into(),
+                uploaded: SharedString::new(),
+                ratio: SharedString::new(),
+                peers: if d.is_running() {
+                    tr!("{} de {}", "{} of {}", d.live(), if d.ranges { self.settings.connections } else { 1 })
+                } else {
+                    "—".to_owned()
+                }
+                .into(),
+                error: match &d.state {
+                    http::State::Error(e) => e.clone().into(),
+                    _ => SharedString::new(),
+                },
+            });
+            self.detail_for = None;
+            self.detail_files.set_vec(Vec::new());
+            ui.set_has_detail(true);
+            return;
+        }
         let Some(h) = self.selected.and_then(|id| self.session.get(TorrentIdOrHash::Id(id))) else {
             ui.set_has_detail(false);
             self.detail_for = None;
@@ -938,6 +1218,7 @@ impl App {
             if s.progress_bytes > 0 { format!("{:.2}", s.uploaded_bytes as f64 / s.progress_bytes as f64) } else { "—".to_owned() };
         ui.set_detail(TorrentDetail {
             id: h.id() as i32,
+            http: false,
             name: torrent_name(&h).into(),
             folder: h.output_folder().display().to_string().into(),
             hash: h.info_hash().as_string().into(),
@@ -1042,6 +1323,74 @@ fn make_item(id: usize, h: &Arc<ManagedTorrent>) -> Item {
     }
 }
 
+fn http_item(d: &Download) -> Item {
+    let done = d.downloaded();
+    let progress = match d.size {
+        Some(0) => 1.0,
+        Some(size) => done as f32 / size as f32,
+        None => 0.0,
+    };
+    let (state, status) = match &d.state {
+        http::State::Done => (TorrentState::Done, tr!("Concluído", "Completed")),
+        http::State::Paused => (TorrentState::Paused, tr!("Pausado", "Paused")),
+        http::State::Error(e) => (TorrentState::Error, tr!("Erro: {e}", "Error: {e}")),
+        http::State::Running if d.live() == 0 => (TorrentState::Checking, tr!("Conectando", "Connecting")),
+        http::State::Running => (TorrentState::Downloading, tr!("Baixando", "Downloading")),
+    };
+    let running = state == TorrentState::Downloading;
+    let eta = match d.size {
+        Some(size) if running && d.speed > 0.0 => {
+            tr!("faltam {}", "{} left", format_duration(size.saturating_sub(done) as f64 / d.speed))
+        }
+        _ => String::new(),
+    };
+    let connections = if running {
+        let n = d.live();
+        if n == 1 { tr!("1 conexão", "1 connection") } else { tr!("{n} conexões", "{n} connections") }
+    } else {
+        String::new()
+    };
+    let down = d.speed / (1024.0 * 1024.0);
+    Item {
+        row: TorrentRow {
+            id: d.id as i32,
+            name: d.name.clone().into(),
+            size: d.size.map(format_bytes).unwrap_or_else(|| format_bytes(done)).into(),
+            progress,
+            percent: if d.size.is_some() { format_percent(progress).into() } else { SharedString::new() },
+            status: status.into(),
+            state,
+            down: format_speed(down).into(),
+            up: SharedString::new(),
+            eta: eta.into(),
+            peers: connections.into(),
+        },
+        down,
+        up: 0.0,
+        finished: d.state == http::State::Done,
+    }
+}
+
+/// The link's file name, for the clipboard notification.
+fn http_label(url: &str) -> String {
+    let name = link_path(url).rsplit('/').next().map(percent_decode).unwrap_or_default();
+    if name.is_empty() { url.to_owned() } else { name }
+}
+
+/// A link without its query and fragment.
+fn link_path(url: &str) -> &str {
+    url.split(['?', '#']).next().unwrap_or(url)
+}
+
+fn format_duration(secs: f64) -> String {
+    let s = secs.round() as u64;
+    match s {
+        0..60 => format!("{s}s"),
+        60..3600 => format!("{}m {:02}s", s / 60, s % 60),
+        _ => format!("{}h {:02}m", s / 3600, s % 3600 / 60),
+    }
+}
+
 async fn resolve(session: &Arc<Session>, session_dir: &Path, base: PathBuf, source: Source) -> Result<Pending, String> {
     let (label, add) = match source {
         Source::File(path) => {
@@ -1070,13 +1419,15 @@ async fn resolve(session: &Arc<Session>, session_dir: &Path, base: PathBuf, sour
     let name = r.info.name().map(|n| n.into_owned()).filter(|n| !n.is_empty()).unwrap_or(label);
     Ok(Pending {
         name,
-        info_hash: r.info_hash,
+        kind: Kind::Torrent {
+            info_hash: r.info_hash,
+            sub_folder: r.output_folder.strip_prefix(session_dir).map(Path::to_path_buf).unwrap_or_default(),
+            torrent_bytes: r.torrent_bytes.to_vec(),
+            peers: r.seen_peers,
+        },
         wanted: vec![true; files.len()],
         files,
-        sub_folder: r.output_folder.strip_prefix(session_dir).map(Path::to_path_buf).unwrap_or_default(),
         base,
-        torrent_bytes: r.torrent_bytes.to_vec(),
-        peers: r.seen_peers,
     })
 }
 
@@ -1111,7 +1462,7 @@ fn magnet_label(url: &str) -> String {
     })
 }
 
-fn percent_decode(s: &str) -> String {
+pub fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

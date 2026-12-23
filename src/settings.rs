@@ -8,6 +8,8 @@ use crate::i18n::Language;
 use crate::window::WindowState;
 
 pub const DEFAULT_PEER_LIMIT: u32 = 200;
+/// Connections per HTTP download: few enough that servers don't block us.
+pub const DEFAULT_CONNECTIONS: u32 = 4;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -21,9 +23,13 @@ pub struct Settings {
     /// Connected peers per torrent. librqbit reads it when the session
     /// starts, so a change applies after a restart.
     pub peer_limit: u32,
+    /// Connections per HTTP download, 1 to 32.
+    pub connections: u32,
     pub language: Language,
     /// Minimizing hides the window in the tray.
     pub minimize_to_tray: bool,
+    /// Offer file links and magnets copied anywhere.
+    pub watch_clipboard: bool,
     /// Where the window was when Flood last closed.
     pub window: Option<WindowState>,
 }
@@ -36,8 +42,10 @@ impl Default for Settings {
             download_limit_kib: 0,
             upload_limit_kib: 0,
             peer_limit: DEFAULT_PEER_LIMIT,
+            connections: DEFAULT_CONNECTIONS,
             language: Language::System,
             minimize_to_tray: true,
+            watch_clipboard: true,
             window: None,
         }
     }

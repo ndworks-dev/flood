@@ -132,7 +132,19 @@ pub fn register() -> io::Result<()> {
     Ok(())
 }
 
+const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+
+/// Start Flood in the tray when the user signs in to Windows.
+pub fn set_autostart(on: bool) -> io::Result<()> {
+    if on { set(RUN, Some("Flood"), &format!("\"{}\" --tray", exe()?)) } else { delete_value(RUN, Some("Flood")) }
+}
+
+pub fn autostart() -> bool {
+    get(RUN, Some("Flood")).is_some()
+}
+
 pub fn unregister() -> io::Result<()> {
+    delete_value(RUN, Some("Flood"))?;
     delete_tree(&format!(r"Software\Classes\{TORRENT_PROGID}"))?;
     delete_tree(&format!(r"Software\Classes\{MAGNET_PROGID}"))?;
     delete_tree(r"Software\Flood")?;

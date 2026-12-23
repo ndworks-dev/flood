@@ -9,7 +9,7 @@ import { Theme, L, Icon, Card, Label, Heading, Button, IconButton, LinkButton, S
 export { L }
 
 // What a torrent is doing; picks the bar color and the play/pause icon.
-export enum TorrentState { downloading, seeding, paused, checking, error, metadata }
+export enum TorrentState { downloading, seeding, paused, checking, error, metadata, done }
 
 export struct TorrentRow {
     id: int,
@@ -36,6 +36,8 @@ export struct FileRow {
 
 export struct TorrentDetail {
     id: int,
+    // A plain download: `hash` holds the link, `peers` the connections.
+    http: bool,
     name: string,
     folder: string,
     hash: string,
@@ -129,7 +131,7 @@ component Stat inherits VerticalLayout {
 
 global Colors {
     public pure function state(s: TorrentState) -> color {
-        return s == TorrentState.seeding ? Theme.accent
+        return s == TorrentState.seeding || s == TorrentState.done ? Theme.accent
             : s == TorrentState.downloading ? Theme.info
             : s == TorrentState.error ? Theme.danger
             : s == TorrentState.checking || s == TorrentState.metadata ? Theme.warn
@@ -145,7 +147,7 @@ component TorrentItem inherits Rectangle {
     callback open-folder();
     callback remove();
 
-    property <bool> stopped: data.state == TorrentState.paused || data.state == TorrentState.error;
+    property <bool> stopped: data.state == TorrentState.paused || data.state == TorrentState.error || data.state == TorrentState.done;
 
     height: 76px;
     border-radius: 10px;
@@ -198,7 +200,7 @@ component TorrentItem inherits Rectangle {
                 }
                 Label { text: root.data.size; font-family: Theme.mono; }
                 if !root.stopped: Label { text: "↓ " + root.data.down; font-family: Theme.mono; }
-                if !root.stopped: Label { text: "↑ " + root.data.up; font-family: Theme.mono; }
+                if !root.stopped && root.data.up != "": Label { text: "↑ " + root.data.up; font-family: Theme.mono; }
                 if root.data.peers != "": Label { text: root.data.peers; }
                 if root.data.eta != "": Label { text: root.data.eta; font-family: Theme.mono; }
                 Rectangle { }
@@ -209,7 +211,7 @@ component TorrentItem inherits Rectangle {
             alignment: center;
             HorizontalLayout {
                 spacing: 2px;
-                IconButton {
+                if root.data.state != TorrentState.done: IconButton {
                     icon: root.stopped ? "play" : "pause";
                     tooltip: root.stopped ? L.t("Retomar", "Resume") : L.t("Pausar", "Pause");
                     clicked => { root.toggle-pause(); }
@@ -330,6 +332,7 @@ export component AppWindow inherits Window {
     in property <string> add-folder;
     in property <[FileRow]> add-files;
     in property <bool> add-can-confirm;
+    in property <bool> add-http;
     in-out property <bool> add-paused;
 
     in-out property <bool> magnet-open;
@@ -347,6 +350,8 @@ export component AppWindow inherits Window {
     in property <string> set-folder;
     in property <bool> set-ask;
     in property <bool> set-tray;
+    in property <bool> set-clipboard;
+    in property <bool> set-autostart;
     in-out property <string> set-down-limit;
     in-out property <string> set-up-limit;
     // What the limit fields held when last applied; the Apply button lights
@@ -354,6 +359,7 @@ export component AppWindow inherits Window {
     in property <string> applied-down-limit;
     in property <string> applied-up-limit;
     in-out property <string> set-peer-limit;
+    in-out property <string> set-connections;
     in property <string> peer-limit-note;
     in property <string> assoc-status;
     in property <bool> assoc-ok;
@@ -390,8 +396,11 @@ export component AppWindow inherits Window {
     callback change-default-folder();
     callback set-ask-on-add(bool);
     callback set-minimize-to-tray(bool);
+    callback set-watch-clipboard(bool);
+    callback change-autostart(bool);
     callback apply-limits();
     callback set-peer-limit-text(string);
+    callback set-connections-text(string);
     callback associate();
     callback unassociate();
     callback open-default-apps();
@@ -530,13 +539,13 @@ export component AppWindow inherits Window {
                             spacing: 10px;
                             if root.resolving > 0: Label {
                                 text: root.resolving == 1
-                                    ? L.t("Obtendo metadados de 1 magnet…", "Fetching metadata for 1 magnet…")
-                                    : L.t("Obtendo metadados de " + root.resolving + " magnets…", "Fetching metadata for " + root.resolving + " magnets…");
+                                    ? L.t("Abrindo 1 link…", "Opening 1 link…")
+                                    : L.t("Abrindo " + root.resolving + " links…", "Opening " + root.resolving + " links…");
                                 color: Theme.warn;
                                 vertical-alignment: center;
                             }
                             Button {
-                                text: "Magnet";
+                                text: "Link";
                                 icon: "magnet";
                                 clicked => { root.magnet-open = true; }
                             }
@@ -560,7 +569,7 @@ export component AppWindow inherits Window {
                             Icon { name: "down"; size: 36px; tint: Theme.line3; }
                         }
                         Text {
-                            text: root.counts[0] == 0 ? L.t("Nenhum torrent ainda", "No torrents yet") : L.t("Nada por aqui", "Nothing here");
+                            text: root.counts[0] == 0 ? L.t("Nenhum download ainda", "No downloads yet") : L.t("Nada por aqui", "Nothing here");
                             horizontal-alignment: center;
                             color: Theme.text;
                             font-size: 16px;
@@ -568,9 +577,9 @@ export component AppWindow inherits Window {
                         }
                         Label {
                             text: root.counts[0] == 0
-                                ? L.t("Adicione um arquivo .torrent ou um magnet link, ou arraste arquivos .torrent para a janela.",
-                                    "Add a .torrent file or a magnet link, or drag .torrent files onto the window.")
-                                : L.t("Nenhum torrent neste filtro.", "No torrents in this filter.");
+                                ? L.t("Adicione um arquivo .torrent, um magnet ou um link de download, ou arraste arquivos .torrent para a janela.",
+                                    "Add a .torrent file, a magnet or a download link, or drag .torrent files onto the window.")
+                                : L.t("Nenhum download neste filtro.", "No downloads in this filter.");
                             horizontal-alignment: center;
                             font-size: 13px;
                         }
@@ -598,7 +607,10 @@ export component AppWindow inherits Window {
                         padding: 18px;
                         spacing: 22px;
                         VerticalLayout {
-                            width: 280px;
+                            // A plain download has no file list: take the whole card.
+                            min-width: 280px;
+                            max-width: root.detail.http ? 100000px : 280px;
+                            horizontal-stretch: root.detail.http ? 1 : 0;
                             spacing: 12px;
                             HorizontalLayout {
                                 spacing: 8px;
@@ -618,20 +630,20 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 spacing: 16px;
                                 Stat { label: L.t("Tamanho", "Size"); value: root.detail.size; horizontal-stretch: 1; }
-                                Stat { label: "Peers"; value: root.detail.peers; horizontal-stretch: 1; }
+                                Stat { label: root.detail.http ? L.t("Conexões", "Connections") : "Peers"; value: root.detail.peers; horizontal-stretch: 1; }
                             }
                             HorizontalLayout {
                                 spacing: 16px;
                                 Stat { label: L.t("Baixado", "Downloaded"); value: root.detail.downloaded; horizontal-stretch: 1; }
-                                Stat { label: L.t("Enviado", "Uploaded"); value: root.detail.uploaded; horizontal-stretch: 1; }
+                                if !root.detail.http: Stat { label: L.t("Enviado", "Uploaded"); value: root.detail.uploaded; horizontal-stretch: 1; }
                             }
-                            Stat { label: L.t("Razão de compartilhamento", "Share ratio"); value: root.detail.ratio; }
+                            if !root.detail.http: Stat { label: L.t("Razão de compartilhamento", "Share ratio"); value: root.detail.ratio; }
                             Stat { label: L.t("Pasta", "Folder"); value: root.detail.folder; mono: true; }
-                            Stat { label: "Info hash"; value: root.detail.hash; mono: true; }
+                            Stat { label: root.detail.http ? "Link" : "Info hash"; value: root.detail.hash; mono: true; }
                             Rectangle { vertical-stretch: 1; }
                         }
-                        Rectangle { width: 1px; background: Theme.line; }
-                        VerticalLayout {
+                        if !root.detail.http: Rectangle { width: 1px; background: Theme.line; }
+                        if !root.detail.http: VerticalLayout {
                             spacing: 8px;
                             horizontal-stretch: 1;
                             HorizontalLayout {
@@ -692,6 +704,32 @@ export component AppWindow inherits Window {
                                 checked: root.set-ask;
                                 toggled(v) => { root.set-ask-on-add(v); }
                             }
+                            SwitchRow {
+                                text: L.t("Oferecer links copiados", "Offer copied links");
+                                detail: L.t("Ao copiar um link de arquivo (.zip, .exe, .iso, vídeo…) ou um magnet, o Flood mostra uma notificação. Clique nela para baixar.",
+                                    "When you copy a file link (.zip, .exe, .iso, video…) or a magnet, Flood shows a notification. Click it to download.");
+                                checked: root.set-clipboard;
+                                toggled(v) => { root.set-watch-clipboard(v); }
+                            }
+                            VerticalLayout {
+                                spacing: 6px;
+                                Label { text: L.t("Conexões por download", "Connections per download"); }
+                                HorizontalLayout {
+                                    alignment: start;
+                                    TextField {
+                                        width: 160px;
+                                        text <=> root.set-connections;
+                                        placeholder: "4";
+                                        edited(t) => { root.set-connections-text(t); }
+                                    }
+                                }
+                                Label {
+                                    text: L.t("Para links http/https, de 1 a 32. Mais conexões podem acelerar, mas alguns servidores bloqueiam quem abre muitas. Vale para downloads iniciados ou retomados depois.",
+                                        "For http/https links, from 1 to 32. More connections can be faster, but some servers block clients that open many. Applies to downloads started or resumed afterwards.");
+                                    font-size: 13px;
+                                    wrap: word-wrap;
+                                }
+                            }
                         }
                     }
 
@@ -701,8 +739,8 @@ export component AppWindow inherits Window {
                             spacing: 14px;
                             Heading { text: L.t("Limites de velocidade", "Speed limits"); }
                             Label {
-                                text: L.t("Valem para todos os torrents juntos. Use 0 para não limitar; o mínimo é 16 KiB/s.",
-                                    "They apply to all torrents together. Use 0 for no limit; the minimum is 16 KiB/s.");
+                                text: L.t("Valem para todos os downloads juntos. Use 0 para não limitar; o mínimo é 16 KiB/s.",
+                                    "They apply to all downloads together. Use 0 for no limit; the minimum is 16 KiB/s.");
                                 font-size: 13px;
                                 wrap: word-wrap;
                             }
@@ -829,6 +867,13 @@ export component AppWindow inherits Window {
                                 checked: root.set-tray;
                                 toggled(v) => { root.set-minimize-to-tray(v); }
                             }
+                            SwitchRow {
+                                text: L.t("Iniciar com o Windows", "Start with Windows");
+                                detail: L.t("Ao entrar no Windows, o Flood abre na bandeja e retoma os downloads, sem mostrar a janela.",
+                                    "When you sign in to Windows, Flood opens in the tray and resumes downloads, without showing the window.");
+                                checked: root.set-autostart;
+                                toggled(v) => { root.change-autostart(v); }
+                            }
                         }
                     }
 
@@ -923,8 +968,13 @@ export component AppWindow inherits Window {
     if root.magnet-open: Dialog {
         card-width: 620px;
         dismissed => { root.magnet-open = false; }
-        Heading { text: L.t("Adicionar magnet links", "Add magnet links"); font-size: 18px; }
-        Label { text: L.t("Cole um ou mais links, um por linha.", "Paste one or more links, one per line."); font-size: 13px; }
+        Heading { text: L.t("Adicionar links", "Add links"); font-size: 18px; }
+        Label {
+            text: L.t("Cole um ou mais links, um por linha: magnet ou de download (http e https).",
+                "Paste one or more links, one per line: magnet or download (http and https).");
+            font-size: 13px;
+            wrap: word-wrap;
+        }
         magnet-input := TextEdit {
             height: 140px;
             font-size: 13px;
@@ -954,7 +1004,7 @@ export component AppWindow inherits Window {
         card-width: 680px;
         dismissed => { }
         HorizontalLayout {
-            Label { text: L.t("ADICIONAR TORRENT", "ADD TORRENT"); letter-spacing: 1px; horizontal-stretch: 1; }
+            Label { text: root.add-http ? L.t("ADICIONAR DOWNLOAD", "ADD DOWNLOAD") : L.t("ADICIONAR TORRENT", "ADD TORRENT"); letter-spacing: 1px; horizontal-stretch: 1; }
             Label { text: root.add-step; font-family: Theme.mono; }
         }
         VerticalLayout {
@@ -1025,7 +1075,7 @@ export component AppWindow inherits Window {
     if root.remove-open: Dialog {
         card-width: 480px;
         dismissed => { root.remove-open = false; }
-        Heading { text: L.t("Remover torrent?", "Remove torrent?"); font-size: 18px; }
+        Heading { text: L.t("Remover da lista?", "Remove from the list?"); font-size: 18px; }
         Text { text: root.remove-name; color: Theme.text2; wrap: word-wrap; }
         SwitchRow {
             text: L.t("Também apagar os arquivos baixados", "Also delete the downloaded files");
@@ -1061,8 +1111,8 @@ export component AppWindow inherits Window {
             font-size: 18px;
         }
         Label {
-            text: L.t("Vale para todos os torrents juntos. Deixe vazio ou use 0 para não limitar.",
-                "Applies to all torrents together. Leave empty or use 0 for no limit.");
+            text: L.t("Vale para todos os downloads juntos. Deixe vazio ou use 0 para não limitar.",
+                "Applies to all downloads together. Leave empty or use 0 for no limit.");
             font-size: 13px;
             wrap: word-wrap;
         }

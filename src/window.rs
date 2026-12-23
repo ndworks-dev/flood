@@ -15,18 +15,22 @@ use slint::ComponentHandle;
 use slint::winit_030::WinitWindowAccessor;
 use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::System::DataExchange::{AddClipboardFormatListener, CloseClipboard, GetClipboardData, OpenClipboard};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows_sys::Win32::UI::Shell::{
-    DefSubclassProc, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, RemoveWindowSubclass,
-    SetWindowSubclass, Shell_NotifyIconW,
+    DefSubclassProc, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIN_BALLOONUSERCLICK,
+    NOTIFYICONDATAW, RemoveWindowSubclass, SetWindowSubclass, Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, GetSystemMetrics, GetWindowPlacement, IMAGE_ICON, IsIconic, IsWindowVisible,
     IsZoomed, LR_DEFAULTCOLOR, LoadImageW, MF_SEPARATOR, MF_STRING, RegisterWindowMessageW, SIZE_MINIMIZED, SM_CXSMICON, SM_CYSMICON,
     SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNORMAL, SetForegroundWindow, SetWindowPlacement, ShowWindow,
-    TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WINDOWPLACEMENT, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_LBUTTONUP,
-    WM_NCDESTROY, WM_RBUTTONUP, WM_SIZE, WPF_RESTORETOMAXIMIZED,
+    TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WINDOWPLACEMENT, WM_APP, WM_CLIPBOARDUPDATE, WM_CLOSE, WM_CONTEXTMENU,
+    WM_LBUTTONUP, WM_NCDESTROY, WM_RBUTTONUP, WM_SIZE, WPF_RESTORETOMAXIMIZED,
 };
+
+use crate::app::post;
 
 use crate::{AppWindow, tr};
 
@@ -86,15 +90,16 @@ pub fn prepare(ui: &AppWindow, state: Option<WindowState>) {
 
 /// Hook up the shown window: put it where it was last time, add the tray
 /// icon. `start_in_tray` lets a restored tray state stand; otherwise the
-/// window shows.
-pub fn install(ui: &AppWindow, state: Option<WindowState>, tray_enabled: bool, start_in_tray: bool) {
+/// window shows. `force_tray` starts in the tray regardless (`--tray`, when
+/// Windows starts Flood).
+pub fn install(ui: &AppWindow, state: Option<WindowState>, tray_enabled: bool, start_in_tray: bool, force_tray: bool) {
     let Some(hwnd) = window_hwnd(ui) else {
         // winit only creates the native window once the event loop runs;
         // try again from inside it.
         let weak = ui.as_weak();
         slint::Timer::single_shot(std::time::Duration::from_millis(10), move || {
             if let Some(ui) = weak.upgrade() {
-                install(&ui, state, tray_enabled, start_in_tray);
+                install(&ui, state, tray_enabled, start_in_tray, force_tray);
             }
         });
         return;
@@ -102,11 +107,19 @@ pub fn install(ui: &AppWindow, state: Option<WindowState>, tray_enabled: bool, s
     HWND_VALUE.store(hwnd as isize, Ordering::Relaxed);
     TRAY_ENABLED.store(tray_enabled, Ordering::Relaxed);
     TASKBAR_CREATED.store(unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) }, Ordering::Relaxed);
-    unsafe { SetWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID, 0) };
+    unsafe {
+        SetWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID, 0);
+        AddClipboardFormatListener(hwnd);
+    }
     add_tray_icon(hwnd);
 
-    let Some(s) = state else { return };
-    let hidden = s.tray && start_in_tray && tray_enabled;
+    let hidden = force_tray || state.is_some_and(|s| s.tray && start_in_tray && tray_enabled);
+    let Some(s) = state else {
+        if hidden {
+            unsafe { ShowWindow(hwnd, SW_HIDE) };
+        }
+        return;
+    };
     let mut wp: WINDOWPLACEMENT = unsafe { std::mem::zeroed() };
     wp.length = size_of::<WINDOWPLACEMENT>() as u32;
     // Windows moves the rectangle onto a monitor if its own is gone.
@@ -121,7 +134,13 @@ pub fn install(ui: &AppWindow, state: Option<WindowState>, tray_enabled: bool, s
     if hidden && s.maximized {
         wp.flags = WPF_RESTORETOMAXIMIZED;
     }
-    unsafe { SetWindowPlacement(hwnd, &wp) };
+    unsafe {
+        SetWindowPlacement(hwnd, &wp);
+        // Into the tray even when minimizing to it is off.
+        if hidden {
+            ShowWindow(hwnd, SW_HIDE);
+        }
+    }
 }
 
 /// The window as it is now.
@@ -181,12 +200,6 @@ fn tray_data(hwnd: HWND) -> NOTIFYICONDATAW {
     nid
 }
 
-fn set_tip(nid: &mut NOTIFYICONDATAW, tip: &str) {
-    let tip: Vec<u16> = tip.encode_utf16().take(nid.szTip.len() - 1).collect();
-    nid.szTip[..tip.len()].copy_from_slice(&tip);
-    nid.szTip[tip.len()] = 0;
-}
-
 fn add_tray_icon(hwnd: HWND) {
     let mut nid = tray_data(hwnd);
     nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
@@ -202,7 +215,7 @@ fn add_tray_icon(hwnd: HWND) {
             LR_DEFAULTCOLOR,
         )
     };
-    set_tip(&mut nid, "Flood");
+    copy_wide(&mut nid.szTip, "Flood");
     unsafe { Shell_NotifyIconW(NIM_ADD, &nid) };
 }
 
@@ -211,8 +224,47 @@ pub fn set_tray_tip(tip: &str) {
     let Some(hwnd) = hwnd() else { return };
     let mut nid = tray_data(hwnd);
     nid.uFlags = NIF_TIP;
-    set_tip(&mut nid, tip);
+    copy_wide(&mut nid.szTip, tip);
     unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) };
+}
+
+/// A Windows notification from the tray icon; clicking it sends
+/// NIN_BALLOONUSERCLICK.
+pub fn notify(title: &str, text: &str) {
+    let Some(hwnd) = hwnd() else { return };
+    let mut nid = tray_data(hwnd);
+    nid.uFlags = NIF_INFO;
+    nid.dwInfoFlags = NIIF_INFO;
+    copy_wide(&mut nid.szInfoTitle, title);
+    copy_wide(&mut nid.szInfo, text);
+    unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) };
+}
+
+fn copy_wide(dst: &mut [u16], s: &str) {
+    let w: Vec<u16> = s.encode_utf16().take(dst.len() - 1).collect();
+    dst[..w.len()].copy_from_slice(&w);
+    dst[w.len()] = 0;
+}
+
+/// The clipboard's text, if it holds any.
+fn clipboard_text(hwnd: HWND) -> Option<String> {
+    const CF_UNICODETEXT: u32 = 13;
+    unsafe {
+        if OpenClipboard(hwnd) == 0 {
+            return None;
+        }
+        let handle = GetClipboardData(CF_UNICODETEXT);
+        let ptr = if handle.is_null() { std::ptr::null_mut() } else { GlobalLock(handle) as *const u16 };
+        let text = (!ptr.is_null()).then(|| {
+            let len = (0..).take_while(|&i| *ptr.add(i) != 0).count();
+            String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len))
+        });
+        if !ptr.is_null() {
+            GlobalUnlock(handle);
+        }
+        CloseClipboard();
+        text
+    }
 }
 
 pub fn remove_tray_icon() {
@@ -255,9 +307,15 @@ unsafe extern "system" fn subclass_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             match lparam as u32 {
                 WM_LBUTTONUP => show(),
                 WM_RBUTTONUP | WM_CONTEXTMENU => tray_menu(hwnd),
+                NIN_BALLOONUSERCLICK => post(|app| app.accept_clip()),
                 _ => {}
             }
             return 0;
+        }
+        WM_CLIPBOARDUPDATE => {
+            if let Some(text) = clipboard_text(hwnd) {
+                post(move |app| app.on_clipboard(text));
+            }
         }
         WM_SIZE if wparam as u32 == SIZE_MINIMIZED && TRAY_ENABLED.load(Ordering::Relaxed) => {
             // Off the taskbar; the tray icon brings it back.
